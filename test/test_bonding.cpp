@@ -2090,3 +2090,99 @@ TEST(Bonding, JoinRunningGroupSequence)
     srt_close(lsn);
     breaker.finish();
 }
+
+// Backup group: the active link A transmits, link B joins and stays idle, then A
+// goes dead. B gets activated and must deliver the whole stream, with no packet
+// skipped because of sequence differences between the links.
+TEST(Bonding, BackupFailoverNoLoss)
+{
+    using namespace std;
+    using namespace std::chrono;
+
+    srt::TestInit srtinit;
+
+    SRTSOCKET lsn = srt_create_socket();
+    ASSERT_NE(lsn, SRT_INVALID_SOCK);
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", 5573, AF_INET);
+    ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    srt::LinkBreaker breaker(5572, 5573);
+    ASSERT_TRUE(breaker.start());
+
+    atomic<bool> finished {false};
+    vector<long> got;
+
+    auto rcvthr = thread([&]() {
+        srt::sockaddr_any adr;
+        SRTSOCKET g = srt_accept(lsn, adr.get(), &adr.len);
+        ASSERT_NE(g, SRT_INVALID_SOCK);
+        const int tmo = 200;
+        srt_setsockflag(g, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+        char buf[1500];
+        while (!finished)
+        {
+            SRT_MSGCTRL mc = srt_msgctrl_default;
+            int r = srt_recvmsg2(g, buf, sizeof buf, &mc);
+            if (r > 0)
+                got.push_back(atol(buf));
+        }
+        srt_close(g);
+    });
+
+    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BACKUP);
+    ASSERT_NE(grp, SRT_INVALID_SOCK);
+    const int stab = 500;
+    srt_setsockflag(grp, SRTO_GROUPMINSTABLETIMEO, &stab, sizeof stab);
+
+    srt::sockaddr_any ra = srt::CreateAddr("127.0.0.1", 5572, AF_INET);
+    srt::sockaddr_any da = srt::CreateAddr("127.0.0.1", 5573, AF_INET);
+    SRT_SOCKGROUPCONFIG ca = srt_prepare_endpoint(NULL, ra.get(), ra.size());
+    ca.weight = 1;
+    ASSERT_NE(srt_connect_group(grp, &ca, 1), SRT_ERROR);
+
+    long counter = 0;
+    auto send_one = [&]() {
+        char buf[160] = "";
+        snprintf(buf, sizeof buf, "%ld", counter);
+        SRT_MSGCTRL mc = srt_msgctrl_default;
+        if (srt_sendmsg2(grp, buf, sizeof buf, &mc) != SRT_ERROR)
+            ++counter;
+        this_thread::sleep_for(milliseconds(10));
+    };
+
+    for (int i = 0; i < 100; ++i)
+        send_one();
+
+    // The second link joins while the first one is transmitting; lower weight keeps it idle.
+    SRT_SOCKGROUPCONFIG cb = srt_prepare_endpoint(NULL, da.get(), da.size());
+    cb.weight = 0;
+    ASSERT_NE(srt_connect_group(grp, &cb, 1), SRT_ERROR);
+
+    for (int i = 0; i < 100; ++i)
+        send_one();
+
+    breaker.drop = true;
+    const long sent_at_break = counter;
+
+    for (int i = 0; i < 300; ++i)
+        send_one();
+
+    this_thread::sleep_for(milliseconds(500));
+    finished = true;
+    rcvthr.join();
+
+    ASSERT_FALSE(got.empty());
+    EXPECT_GT(got.back(), sent_at_break + 100) << "Idle link wasn't activated";
+    long missing = 0;
+    for (size_t i = 1; i < got.size(); ++i)
+        if (got[i] > got[i - 1] + 1)
+            missing += got[i] - got[i - 1] - 1;
+    EXPECT_EQ(missing, 0) << "Packets skipped over the link switch";
+
+    srt_close(grp);
+    srt_close(lsn);
+    breaker.finish();
+}
