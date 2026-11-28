@@ -1855,3 +1855,130 @@ TEST(Bonding, BackupFailoverNoLoss)
     srt_close(lsn);
     breaker.finish();
 }
+
+// Backup group whose only active link dies and is removed from the sender group, and then
+// a new link attaches to the surviving group (the receiver still has the old member).
+// The transmission must continue over the new link, and the data that were
+// still in the group's sender buffer must not get lost to a sequence mismatch.
+TEST(Bonding, BackupLastLinkReplaced)
+{
+    using namespace std;
+    using namespace std::chrono;
+
+    srt::TestInit srtinit;
+
+    SRTSOCKET lsn = srt_create_socket();
+    ASSERT_NE(lsn, SRT_INVALID_SOCK);
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+    const int rcv_idle = 30000, lat = 10000;
+    srt_setsockflag(lsn, SRTO_PEERIDLETIMEO, &rcv_idle, sizeof rcv_idle);
+    srt_setsockflag(lsn, SRTO_RCVLATENCY, &lat, sizeof lat);
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", 5575, AF_INET);
+    ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    srt::LinkBreaker breaker(5574, 5575);
+    ASSERT_TRUE(breaker.start());
+
+    atomic<bool> finished {false};
+    vector<long> got;
+    atomic<int> accepted {0};
+
+    auto rcvthr = thread([&]() {
+        srt::sockaddr_any adr;
+        SRTSOCKET g = srt_accept(lsn, adr.get(), &adr.len);
+        ASSERT_NE(g, SRT_INVALID_SOCK);
+        ++accepted;
+        const int tmo = 200;
+        srt_setsockflag(g, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+        char buf[1500];
+        while (!finished)
+        {
+            SRT_MSGCTRL mc = srt_msgctrl_default;
+            int r = srt_recvmsg2(g, buf, sizeof buf, &mc);
+            if (r > 0)
+                got.push_back(atol(buf));
+        }
+        srt_close(g);
+    });
+
+    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BACKUP);
+    ASSERT_NE(grp, SRT_INVALID_SOCK);
+    const int stab = 500, idle = 1000;
+    srt_setsockflag(grp, SRTO_GROUPMINSTABLETIMEO, &stab, sizeof stab);
+    srt_setsockflag(grp, SRTO_PEERIDLETIMEO, &idle, sizeof idle);
+    srt_setsockflag(grp, SRTO_PEERLATENCY, &lat, sizeof lat);
+
+    srt::sockaddr_any ra = srt::CreateAddr("127.0.0.1", 5574, AF_INET);
+    srt::sockaddr_any da = srt::CreateAddr("127.0.0.1", 5575, AF_INET);
+    SRT_SOCKGROUPCONFIG ca = srt_prepare_endpoint(NULL, ra.get(), ra.size());
+    ASSERT_NE(srt_connect_group(grp, &ca, 1), SRT_ERROR);
+
+    long counter = 0;
+    auto send_one = [&]() {
+        char buf[160] = "";
+        snprintf(buf, sizeof buf, "%ld", counter);
+        SRT_MSGCTRL mc = srt_msgctrl_default;
+        if (srt_sendmsg2(grp, buf, sizeof buf, &mc) != SRT_ERROR)
+            ++counter;
+        this_thread::sleep_for(milliseconds(10));
+    };
+    auto members = [&]() {
+        SRT_SOCKGROUPDATA gd[4]; size_t n = 4;
+        srt_group_data(grp, gd, &n);
+        size_t alive = 0;
+        for (size_t i = 0; i < n && i < 4; ++i)
+            if (gd[i].memberstate != SRT_GST_BROKEN)
+                ++alive;
+        return alive;
+    };
+
+    for (int i = 0; i < 100; ++i)
+        send_one();
+
+    breaker.drop = true;
+    const long sent_at_break = counter;
+
+    // Keep sending until the sender has removed the dead link.
+    const auto t0 = steady_clock::now();
+    const auto limit = t0 + seconds(20);
+    while (members() > 0 && steady_clock::now() < limit)
+        send_one();
+    cout << "Members after break: " << members() << " sent(counter)=" << counter << " after ms " << duration_cast<milliseconds>(steady_clock::now() - t0).count() << endl;
+    ASSERT_EQ(members(), 0u) << "Dead link not detected on the sender side";
+
+    SRT_SOCKGROUPCONFIG cb = srt_prepare_endpoint(NULL, da.get(), da.size());
+    int cres = srt_connect_group(grp, &cb, 1);
+    ASSERT_NE(cres, SRT_ERROR) << srt_getlasterror_str();
+    const long sent_at_join = counter;
+
+    for (int i = 0; i < 200; ++i)
+        send_one();
+
+    // Wait out the latency before the last packets are delivered.
+    this_thread::sleep_for(milliseconds(lat + 2000));
+    finished = true;
+    rcvthr.join();
+
+    long missing = 0, first_gap_at = -1;
+    for (size_t i = 1; i < got.size(); ++i)
+    {
+        if (got[i] > got[i - 1] + 1)
+        {
+            missing += got[i] - got[i - 1] - 1;
+            if (first_gap_at == -1)
+                first_gap_at = got[i - 1];
+        }
+    }
+    cout << "break at " << sent_at_break << " join at " << sent_at_join << " last got " << (got.empty() ? -1 : got.back())
+         << " missing " << missing << " first gap after " << first_gap_at << " accepted " << accepted << endl;
+
+    ASSERT_FALSE(got.empty());
+    EXPECT_GT(got.back(), sent_at_join + 100) << "Transmission didn't continue over the new link";
+    EXPECT_EQ(missing, 0) << "Packets skipped";
+
+    srt_close(grp);
+    srt_close(lsn);
+    breaker.finish();
+}
