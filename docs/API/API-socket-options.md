@@ -908,7 +908,7 @@ The minimum, and also the initial value of the *Reorder Tolerance* (see
 [`SRTO_LOSSMAXTTL`](#SRTO_LOSSMAXTTL)). The dynamic adjustment of the *Reorder Tolerance*
 never decreases it below this value. If `SRTO_LOSSMAXTTL` is not greater than this value
 (including the default 0), the *Reorder Tolerance* is fixed to this value (in case of maximum
-less than minimum, minimum takes precedense). By default this value is 0.
+less than minimum, minimum takes precedence). By default this value is 0.
 
 [Return to list](#list-of-options)
 
