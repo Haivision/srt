@@ -235,6 +235,7 @@ The following table lists SRT API socket options in alphabetical order. Option d
 | [`SRTO_LATENCY`](#SRTO_LATENCY)                         | 1.0.2 | pre      | `int32_t` | ms      | 120 \*            | 0..      | RW  | GSD   |
 | [`SRTO_LINGER`](#SRTO_LINGER)                           |       | post     | `linger`  | s       | off \*            | 0..      | RW  | GSD   |
 | [`SRTO_LOSSMAXTTL`](#SRTO_LOSSMAXTTL)                   | 1.2.0 | post     | `int32_t` | packets | 0                 | 0..      | RW  | GSD+  |
+| [`SRTO_LOSSMINTTL`](#SRTO_LOSSMINTTL)                   | 1.6.0 | post     | `int32_t` | packets | 0                 | 0..      | RW  | GSD+  |
 | [`SRTO_MAXBW`](#SRTO_MAXBW)                             |       | post     | `int64_t` | B/s     | -1                | -1..     | RW  | GSD   |
 | [`SRTO_MAXREXMITBW`](#SRTO_MAXREXMITBW)                 | 1.5.3 | post     | `int64_t` | B/s     | -1                | -1..     | RW  | GSD   |
 | [`SRTO_MESSAGEAPI`](#SRTO_MESSAGEAPI)                   | 1.3.0 | pre      | `bool`    |         | true              |          | W   | GSD   |
@@ -881,12 +882,33 @@ The value up to which the *Reorder Tolerance* may grow. The *Reorder Tolerance*
 is the number of packets that must follow the experienced "gap" in sequence numbers
 of incoming packets so that the loss report is sent (in the hope that the gap is due
 to packet reordering rather than because of loss). The value of *Reorder Tolerance*
-starts from 0 and is set to a greater value when packet reordering is detected.
+starts from the value of [`SRTO_LOSSMINTTL`](#SRTO_LOSSMINTTL) (0 by default)
+and can grow up to the maximum set by this option when packet reordering is
+detected (it stays fixed, unless `SRTO_LOSSMAXTTL` is greater).
 This happens when a "belated" packet, with sequence number older than the latest
 received, has been received, but without retransmission flag. When this is detected
 the *Reorder Tolerance* is set to the value of the interval between latest sequence
 and this packet's sequence, but not more than the value set by `SRTO_LOSSMAXTTL`.
+It then decreases back, but not below `SRTO_LOSSMINTTL`.
+If this value is not greater than `SRTO_LOSSMINTTL`, the *Reorder Tolerance* is fixed
+to the value of `SRTO_LOSSMINTTL` (the minimum has the priority).
 By default this value is set to 0, which means that this mechanism is off.
+
+[Return to list](#list-of-options)
+
+---
+
+#### SRTO_LOSSMINTTL
+
+| OptName              | Since | Restrict | Type       |  Units  | Default  | Range  | Dir | Entity |
+| -------------------- | ----- | -------- | ---------- | ------- | -------- | ------ | --- | ------ |
+| `SRTO_LOSSMINTTL`    | 1.6.0 | post     | `int32_t`  | packets | 0        | 0..    | RW  | GSD+   |
+
+The minimum, and also the initial value of the *Reorder Tolerance* (see
+[`SRTO_LOSSMAXTTL`](#SRTO_LOSSMAXTTL)). The dynamic adjustment of the *Reorder Tolerance*
+never decreases it below this value. If `SRTO_LOSSMAXTTL` is not greater than this value
+(including the default 0), the *Reorder Tolerance* is fixed to this value (in case of maximum
+less than minimum, minimum takes precedence). By default this value is 0.
 
 [Return to list](#list-of-options)
 

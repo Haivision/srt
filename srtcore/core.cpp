@@ -166,6 +166,7 @@ CUDT::SrtOpt::SrtOpt()
     flags[SRTO_VERSION]            = PRE;
     flags[SRTO_CONNTIMEO]          = PRE;
     flags[SRTO_LOSSMAXTTL]         = POST_SPEC;
+    flags[SRTO_LOSSMINTTL]         = POST_SPEC;
     flags[SRTO_RCVLATENCY]         = PRE;
     flags[SRTO_PEERLATENCY]        = PRE;
     flags[SRTO_MINVERSION]         = PRE;
@@ -554,7 +555,7 @@ CUDT::CUDT(CUDTSocket* parent, const CUDT& ancestor)
 
     m_SrtHsSide         = ancestor.m_SrtHsSide; // actually it sets it to HSD_RESPONDER
     m_bTLPktDrop        = ancestor.m_bTLPktDrop;
-    m_iReorderTolerance = m_config.iMaxReorderTolerance;  // Initialize with maximum value
+    m_iReorderTolerance = m_config.iMinReorderTolerance;  // Initialize with minimum value
 
     // Runtime
     m_pCache = ancestor.m_pCache;
@@ -623,7 +624,11 @@ void CUDT::setOpt(SRT_SOCKOPT optName, const void* optval, int optlen)
             break;
 
         case SRTO_LOSSMAXTTL:
-            m_iReorderTolerance = m_config.iMaxReorderTolerance;
+        case SRTO_LOSSMINTTL:
+            // Keep the current tolerance within the new limits
+            m_iReorderTolerance = max(m_config.iMinReorderTolerance,
+                    min(m_iReorderTolerance, m_config.maxReorderTolerance()));
+            break;
 
         default: break;
         }
@@ -747,6 +752,11 @@ void CUDT::getOpt(SRT_SOCKOPT optName, void *optval, int &optlen)
         optlen = sizeof(int64_t);
         break;
 #endif
+
+    case SRTO_LOSSMINTTL:
+        *(int32_t*)optval = m_config.iMinReorderTolerance;
+        optlen = sizeof(int32_t);
+        break;
 
     case SRTO_STATE:
         *(int32_t *)optval = uglobal().getStatus(m_SocketID);
@@ -1160,6 +1170,9 @@ void CUDT::open()
     m_iLightACKCount = 1;
     m_tsNextSendTime = steady_clock::time_point();
     m_tdSendTimeDiff = microseconds_from(0);
+
+    // The reorder tolerance starts from its minimum value.
+    m_iReorderTolerance = m_config.iMinReorderTolerance;
 
     // Now UDT is opened.
     m_bOpened = true;
@@ -12155,7 +12168,7 @@ int CUDT::processData(CUnit* in_unit, CRcvQueue* provider)
         if (m_iConsecOrderedDelivery >= 50)
         {
             m_iConsecOrderedDelivery = 0;
-            if (m_iReorderTolerance > 0)
+            if (m_iReorderTolerance > m_config.iMinReorderTolerance)
             {
                 m_iReorderTolerance--;
                 m_StatsLock.lock();
@@ -12225,7 +12238,7 @@ void CUDT::unlose(const CPacket &packet)
             m_StatsLock.unlock();
             if (seqdiff > m_iReorderTolerance)
             {
-                const int new_tolerance = min(seqdiff, m_config.iMaxReorderTolerance);
+                const int new_tolerance = min(seqdiff, m_config.maxReorderTolerance());
                 HLOGC(qrlog.Debug, log << "Belated by " << seqdiff << " seqs - Reorder tolerance "
                         << (new_tolerance == m_iReorderTolerance ? "REMAINS with " : "increased to ") << new_tolerance);
                 m_iReorderTolerance = new_tolerance;
@@ -12276,7 +12289,7 @@ void CUDT::unlose(const CPacket &packet)
             if (m_iConsecEarlyDelivery >= 10)
             {
                 m_iConsecEarlyDelivery = 0;
-                if (m_iReorderTolerance > 0)
+                if (m_iReorderTolerance > m_config.iMinReorderTolerance)
                 {
                     m_iReorderTolerance--;
                     m_StatsLock.lock();

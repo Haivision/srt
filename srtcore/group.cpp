@@ -946,6 +946,8 @@ static bool getOptDefault(SRT_SOCKOPT optname, void* pw_optval, int& w_optlen)
         RD(CSrtConfig::COMM_DEF_MIN_STABILITY_TIMEOUT_MS);
     case SRTO_LOSSMAXTTL:
         RD(0);
+    case SRTO_LOSSMINTTL:
+        RD(0);
     case SRTO_RETRANSMITALGO:
         RD(1);
     }
