@@ -486,6 +486,12 @@ public:
         return m_pRcvBuffer->isRcvDataReady(steady_clock::now());
     }
 
+    bool hasMissingInRange(int32_t lo, int32_t hi) const
+    {
+        srt::sync::ScopedLock lck(m_RcvBufferLock);
+        return m_pRcvBuffer && m_pRcvBuffer->hasMissingInRange(lo, hi);
+    }
+
     size_t getAvailBufSize(int32_t last_ack) const
     {
         srt::sync::ScopedLock lck(m_RcvBufferLock);

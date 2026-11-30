@@ -1843,6 +1843,14 @@ sender. When enabled on sender and enabled on the receiving peer, sender drops
 the older packets that have no chance to be delivered in time. It is automatically
 enabled in sender if receiver supports it.
 
+When disabled in Live mode, the stream is expected to be fully recoverable and
+no packet may be skipped. A sender in Live mode never sends a drop request
+(`UMSG_DROPREQ`); if one is nevertheless received and it covers any packet that
+is still missing, the receiver cannot keep the stream contiguous and breaks the
+connection. A drop request that covers only packets already received or already
+passed is ignored. In a group, such a request breaks only the member link on
+which it arrived.
+
 **Default:** true in Live mode, false in File mode (see [`SRTO_TRANSTYPE`](#SRTO_TRANSTYPE))
 
 [Return to list](#list-of-options)

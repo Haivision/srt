@@ -9627,6 +9627,39 @@ bool CUDT::processCtrlDropReq(const CPacket& ctrlpkt)
         return false;
     }
 
+    // Live mode never legitimately sends DROPREQ. Dropping what is already
+    // received or already passed makes no difference, but forgetting any missing
+    // packet is acceptable only with TLPKTDROP. Without it a contiguous stream
+    // is required and it cannot be recovered anymore, so the connection is broken.
+    if (m_bTsbPd && !m_bTLPktDrop)
+    {
+        bool missing = false;
+#if SRT_ENABLE_BONDING
+        if (m_parent->m_GroupOf)
+        {
+            missing = m_parent->m_GroupOf->hasMissingInRange(dropdata[0], dropdata[1]);
+        }
+        else
+#endif
+        {
+            ScopedLock rblock(m_RcvBufferLock);
+            missing = m_pRcvBuffer->hasMissingInRange(dropdata[0], dropdata[1]);
+        }
+
+        if (missing)
+        {
+            LOGC(inlog.Warn, log << CONID() << "DROPREQ %" << dropdata[0] << "-%" << dropdata[1]
+                    << " would discard missing packets with TLPKTDROP off - BREAKING");
+            m_State = CUDT::SSS_BROKEN;
+            m_iBrokenCounter = 0;
+            setAgentCloseReason(SRT_CLS_ROGUE);
+
+            updateBrokenConnection();
+            completeBrokenConnectionDependencies(SRT_ECONNLOST); // LOCKS!
+            return false;
+        }
+    }
+
     bool is_socket_buffer = true;
 #if SRT_ENABLE_BONDING
     // NOTE: a connected socket that once had a buffer cannot
