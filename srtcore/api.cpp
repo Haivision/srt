@@ -190,8 +190,9 @@ void CUDTSocket::setClosed()
 void CUDTSocket::setBrokenClosed()
 {
     m_UDT.m_iBrokenCounter = 60;
-    m_UDT.m_State = CUDT::SSS_BROKEN;
     setClosed();
+    // setClosed() sets the CLOSED state, but GC collects only BROKEN sockets
+    m_UDT.m_State = CUDT::SSS_BROKEN;
 }
 
 bool CUDTSocket::readReady() const
