@@ -393,6 +393,7 @@ set_property(CACHE USE_ENCLIB PROPERTY STRINGS "openssl" "openssl-evp" "gnutls" 
 # Compat
 
 if (ENABLE_TESTING)
+	message(WARNING "-DENABLE_TESITNG is deprecated, use -DENABLE_TOOLS")
 	set (ENABLE_TOOLS ON)
 endif()
 
