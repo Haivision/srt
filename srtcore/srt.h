@@ -62,10 +62,21 @@ influence the ABI layouts:
 
 #include "version.h"
 
-#include "platform_sys.h"
+// Minimal system dependencies of this header:
+// - fixed-width integers (int32_t, int64_t, uint64_t...) and size_t
+// - struct sockaddr, struct sockaddr_storage
+// - SYSSOCKET (SOCKET/INVALID_SOCKET on Windows)
+#include <stddef.h>
+#include <stdint.h>
 
-#include <string.h>
-#include <stdlib.h>
+#ifdef _WIN32
+// Defines SOCKET, struct sockaddr and sockaddr_storage (via ws2def.h).
+// Must not be preceded by windows.h, which would pull in winsock.h.
+#include <winsock2.h>
+#else
+#include <sys/types.h>
+#include <sys/socket.h>
+#endif
 
 #include "logging_api.h"
 
