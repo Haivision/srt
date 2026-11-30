@@ -9595,10 +9595,20 @@ bool CUDT::processCtrlDropReq(const CPacket& ctrlpkt)
     // and clears nearly the entire receive buffer (DoS primitive). The
     // analogous LOSSREPORT path already rejects reversed ranges.
 
-    // This is for check only - one packet read will not spoil it
-    m_RcvBufferLock.lock();
-    const int32_t hookseq_begin = m_pRcvBuffer->getStartSeqNo();
-    m_RcvBufferLock.unlock();
+    // This is for check only - one packet read will not spoil it.
+    // A group member has no receiver buffer of its own, the group one is used.
+    int32_t hookseq_begin;
+#if SRT_ENABLE_BONDING
+    if (m_parent->m_GroupOf)
+    {
+        hookseq_begin = m_parent->m_GroupOf->getOldestRcvSeqNo();
+    }
+    else
+#endif
+    {
+        ScopedLock rblock(m_RcvBufferLock);
+        hookseq_begin = m_pRcvBuffer->getStartSeqNo();
+    }
 
     int dist_begin = CSeqNo::seqoff(dropdata[0], hookseq_begin);
     int dist_rel = CSeqNo::seqoff(dropdata[0], dropdata[1]);
@@ -9615,6 +9625,39 @@ bool CUDT::processCtrlDropReq(const CPacket& ctrlpkt)
         LOGC(inlog.Warn, log << CONID() << "EPE: rcv DROPREQ rng %"
             << dropdata[0] << " - %" << dropdata[1] << " - REVERSED RANGE, DISCARDING");
         return false;
+    }
+
+    // Live mode never legitimately sends DROPREQ. Dropping what is already
+    // received or already passed makes no difference, but forgetting any missing
+    // packet is acceptable only with TLPKTDROP. Without it a contiguous stream
+    // is required and it cannot be recovered anymore, so the connection is broken.
+    if (m_bTsbPd && !m_bTLPktDrop)
+    {
+        bool missing = false;
+#if SRT_ENABLE_BONDING
+        if (m_parent->m_GroupOf)
+        {
+            missing = m_parent->m_GroupOf->hasMissingInRange(dropdata[0], dropdata[1]);
+        }
+        else
+#endif
+        {
+            ScopedLock rblock(m_RcvBufferLock);
+            missing = m_pRcvBuffer->hasMissingInRange(dropdata[0], dropdata[1]);
+        }
+
+        if (missing)
+        {
+            LOGC(inlog.Warn, log << CONID() << "DROPREQ %" << dropdata[0] << "-%" << dropdata[1]
+                    << " would discard missing packets with TLPKTDROP off - BREAKING");
+            m_State = CUDT::SSS_BROKEN;
+            m_iBrokenCounter = 0;
+            setAgentCloseReason(SRT_CLS_ROGUE);
+
+            updateBrokenConnection();
+            completeBrokenConnectionDependencies(SRT_ECONNLOST); // LOCKS!
+            return false;
+        }
     }
 
     bool is_socket_buffer = true;

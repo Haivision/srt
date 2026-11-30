@@ -259,13 +259,9 @@ public:
             // that was disconnected other than immediately closing it.
             if (m_Group.empty())
             {
-                // When the group is empty, there's no danger that this
-                // number will collide with any ISN provided by a socket.
-                // Also since now every socket will derive this ISN.
-                m_iLastSchedSeqNo = generateISN();
-                // XXX resetInitialRxSequence() was here, but
-                // this uses a field that is removed, and replaced by
-                // m_RcvLastSeqNo
+                // Keep m_iLastSchedSeqNo: the peer's group may still be alive,
+                // so the next member must continue the same sequence domain,
+                // and the group sender buffer still holds packets in it.
                 empty = true;
             }
         }
@@ -488,6 +484,12 @@ public:
     {
         srt::sync::ScopedLock lck(m_RcvBufferLock);
         return m_pRcvBuffer->isRcvDataReady(steady_clock::now());
+    }
+
+    bool hasMissingInRange(int32_t lo, int32_t hi) const
+    {
+        srt::sync::ScopedLock lck(m_RcvBufferLock);
+        return m_pRcvBuffer && m_pRcvBuffer->hasMissingInRange(lo, hi);
     }
 
     size_t getAvailBufSize(int32_t last_ack) const

@@ -518,6 +518,10 @@ public:
     std::pair<int, int> getAvailablePacketsRange() const;
 
     int32_t getFirstLossSeq(int32_t fromseq, int32_t* opt_end = NULL);
+
+    /// Check if any packet in the range [lo, hi] is still missing, that is,
+    /// not received yet and not already passed by the buffer start.
+    bool hasMissingInRange(int32_t lo, int32_t hi) const;
     void getUnitSeriesInfo(int32_t fromseq, size_t maxsize, std::vector<int32_t>& w_sources);
 
     bool empty() const

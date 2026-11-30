@@ -326,6 +326,28 @@ TEST_F(CRcvBufferReadMsg, OnePacketGap)
     EXPECT_FALSE(rcv_buffer.isRcvDataReady());
 }
 
+// DROPREQ in live mode with TLPKTDROP off is fatal only if it covers missing packets.
+TEST_F(CRcvBufferReadMsg, MissingInRange)
+{
+    // Packet 0 is a gap, 1 and 2 are present.
+    EXPECT_EQ(addMessage(1, 1, CSeqNo::incseq(m_init_seqno, 1)), 0);
+    EXPECT_EQ(addMessage(1, 2, CSeqNo::incseq(m_init_seqno, 2)), 0);
+
+    auto& rb = *m_rcv_buffer.get();
+    const int32_t s0 = m_init_seqno;
+    const int32_t s1 = CSeqNo::incseq(s0, 1);
+    const int32_t s2 = CSeqNo::incseq(s0, 2);
+    const int32_t s3 = CSeqNo::incseq(s0, 3);
+
+    EXPECT_TRUE(rb.hasMissingInRange(s0, s0));
+    EXPECT_TRUE(rb.hasMissingInRange(s0, s2));
+    EXPECT_FALSE(rb.hasMissingInRange(s1, s2));
+    // Not yet received at all
+    EXPECT_TRUE(rb.hasMissingInRange(s2, s3));
+    // Before the buffer start: already passed
+    EXPECT_FALSE(rb.hasMissingInRange(CSeqNo::decseq(s0), CSeqNo::decseq(s0)));
+}
+
 /// One packet is added to the buffer after 1-packet gap. Should be read only after ACK.
 /// 1. insert (1)
 ///       |
