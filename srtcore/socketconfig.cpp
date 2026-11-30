@@ -296,6 +296,18 @@ struct CSrtConfigSetter<SRTO_MAXBW>
     }
 };
 
+template<>
+struct CSrtConfigSetter<SRTO_LOSSMINTTL>
+{
+    static void set(CSrtConfig& co, const void* optval, int optlen)
+    {
+        const int val = cast_optval<int>(optval, optlen);
+        if (val < 0)
+            throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
+        co.iMinReorderTolerance = val;
+    }
+};
+
 #ifdef SRT_ENABLE_MAXREXMITBW
 template<>
 struct CSrtConfigSetter<SRTO_MAXREXMITBW>
@@ -588,13 +600,9 @@ struct CSrtConfigSetter<SRTO_LOSSMAXTTL>
 {
     static void set(CSrtConfig& co, const void* optval, int optlen)
     {
-        int val = cast_optval<int>(optval, optlen);
-        co.iReorderToleranceFlags = 0;
+        const int val = cast_optval<int>(optval, optlen);
         if (val < 0)
-        {
-            val = -val;
-            co.iReorderToleranceFlags = 1;
-        }
+            throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
         co.iMaxReorderTolerance = val;
     }
 };
@@ -1098,6 +1106,7 @@ int dispatchSet(SRT_SOCKOPT optName, CSrtConfig& co, const void* optval, int opt
         DISPATCH(SRTO_CONNTIMEO);
         DISPATCH(SRTO_DRIFTTRACER);
         DISPATCH(SRTO_LOSSMAXTTL);
+        DISPATCH(SRTO_LOSSMINTTL);
         DISPATCH(SRTO_MINVERSION);
         DISPATCH(SRTO_STREAMID);
         DISPATCH(SRTO_CONGESTION);
@@ -1226,6 +1235,7 @@ bool SRT_SocketOptionObject::add(SRT_SOCKOPT optname, const void* optval, size_t
         //SRTO_LATENCY - per transmission setting
         //SRTO_LINGER - not for managed sockets
     case SRTO_LOSSMAXTTL:
+    case SRTO_LOSSMINTTL:
         //SRTO_MAXBW - per transmission setting
         //SRTO_MESSAGEAPI - groups are live mode only
         //SRTO_MINVERSION - per group connection setting
