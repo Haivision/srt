@@ -52,7 +52,7 @@ access_control.h
 # version.h - NOTE: generated in the build and added to installation
 
 PROTECTED HEADERS
-platform_sys.h
+
 
 PRIVATE HEADERS
 api.h
@@ -74,6 +74,7 @@ netinet_any.h
 ../logging/ofmt.h
 ../logging/ofmt_iostream.h
 packet.h
+platform_sys.h
 sync.h
 queue.h
 congctl.h
