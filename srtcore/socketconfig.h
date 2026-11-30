@@ -273,7 +273,10 @@ struct CSrtConfig: CSrtMuxerConfig
     int  iOverheadBW;          // Percent above input stream rate (applies if llMaxBW == 0)
     bool bRcvNakReport;        // Enable Receiver Periodic NAK Reports
     int  iMaxReorderTolerance; //< Maximum allowed value for dynamic reorder tolerance
-    int  iReorderToleranceFlags; //< TMP: 1: tolerance is fixed.
+    int  iMinReorderTolerance; //< Minimum (and initial) value for dynamic reorder tolerance
+
+    // The minimum has priority over the maximum if they conflict.
+    int maxReorderTolerance() const { return iMaxReorderTolerance > iMinReorderTolerance ? iMaxReorderTolerance : iMinReorderTolerance; }
 
     // For the use of CCryptoControl
     // HaiCrypt configuration
@@ -328,6 +331,7 @@ struct CSrtConfig: CSrtMuxerConfig
         , iOverheadBW(SRT_OHEAD_DEFAULT_P100)
         , bRcvNakReport(true)
         , iMaxReorderTolerance(0) // Sensible optimal value is 10, 0 preserves old behavior
+        , iMinReorderTolerance(0)
         , uKmRefreshRatePkt(0)
         , uKmPreAnnouncePkt(0)
         , uSrtVersion(SRT_DEF_VERSION)

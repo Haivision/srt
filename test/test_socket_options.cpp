@@ -337,6 +337,7 @@ const OptionTestEntry g_test_matrix_options[] =
     { SRTO_LATENCY,             "SRTO_LATENCY", RestrictionType::PRE,     sizeof(int),                 0, INT32_MAX,      120,          200,  {-1},                    R | W | G | S | D | O | O },
     //SRTO_LINGER
     { SRTO_LOSSMAXTTL,       "SRTO_LOSSMAXTTL", RestrictionType::POST,    sizeof(int),                 0, INT32_MAX,        0,           10,   {},                     R | W | G | S | D | O | M },
+    { SRTO_LOSSMINTTL,       "SRTO_LOSSMINTTL", RestrictionType::POST,    sizeof(int),                 0, INT32_MAX,        0,           10,   {},                     R | W | G | S | D | O | M },
     { SRTO_MAXBW,                 "SRTO_MAXBW", RestrictionType::POST, sizeof(int64_t),      int64_t(-1),  INT64_MAX, int64_t(-1), int64_t(200000),  {int64_t(-2)},    R | W | G | S | D | O | O },
 #ifdef ENABLE_MAXREXMITBW
     { SRTO_MAXREXMITBW,      "SRTO_MAXREXMITBW", RestrictionType::POST, sizeof(int64_t),     int64_t(-1), INT64_MAX,  int64_t(-1), int64_t(200000),  {int64_t(-2)},    R | W | G | S | D | O | O },
@@ -982,11 +983,38 @@ TEST_F(TestSocketOptions, LossMaxTTL)
 
     SRT_TRACEBSTATS stats;
     EXPECT_EQ(srt_bstats(accepted_sock, &stats, 0), SRT_SUCCESS);
-    EXPECT_EQ(stats.pktReorderTolerance, loss_max_ttl);
+    EXPECT_EQ(stats.pktReorderTolerance, 0); // starts from the minimum
 
     ASSERT_EQ(srt_getsockopt(m_listen_sock, 0, SRTO_LOSSMAXTTL, &opt_val, &opt_len), SRT_SUCCESS);
     EXPECT_EQ(opt_val, loss_max_ttl) << "Wrong SRTO_LOSSMAXTTL value on the listener socket";
     EXPECT_EQ(size_t(opt_len), sizeof opt_len) << "Wrong SRTO_LOSSMAXTTL value length on the listener socket";
+
+    ASSERT_NE(srt_close(accepted_sock), SRT_ERROR);
+}
+
+/// Checks propagation of SRTO_LOSSMINTTL and that the reorder tolerance
+/// starts from it, also when it exceeds SRTO_LOSSMAXTTL (minimum prevails).
+TEST_F(TestSocketOptions, LossMinTTL)
+{
+    const int loss_min_ttl = 7;
+    const int loss_max_ttl = 5;
+    ASSERT_EQ(srt_setsockopt(m_listen_sock, 0, SRTO_LOSSMINTTL, &loss_min_ttl, sizeof loss_min_ttl), SRT_SUCCESS);
+    ASSERT_EQ(srt_setsockopt(m_listen_sock, 0, SRTO_LOSSMAXTTL, &loss_max_ttl, sizeof loss_max_ttl), SRT_SUCCESS);
+
+    StartListener();
+    const SRTSOCKET accepted_sock = EstablishConnection();
+
+    int opt_val = 0;
+    int opt_len = sizeof opt_val;
+    ASSERT_EQ(srt_getsockopt(accepted_sock, 0, SRTO_LOSSMINTTL, &opt_val, &opt_len), SRT_SUCCESS);
+    EXPECT_EQ(opt_val, loss_min_ttl);
+
+    SRT_TRACEBSTATS stats;
+    EXPECT_EQ(srt_bstats(accepted_sock, &stats, 0), SRT_SUCCESS);
+    EXPECT_EQ(stats.pktReorderTolerance, loss_min_ttl);
+
+    const int negative = -1;
+    EXPECT_EQ(srt_setsockopt(accepted_sock, 0, SRTO_LOSSMINTTL, &negative, sizeof negative), SRT_ERROR);
 
     ASSERT_NE(srt_close(accepted_sock), SRT_ERROR);
 }

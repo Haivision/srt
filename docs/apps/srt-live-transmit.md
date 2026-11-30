@@ -374,6 +374,7 @@ following type specification:
 | `latency`            | 0..              | `SRTO_LATENCY`            | Defines the maximum accepted transmission latency. |
 | `linger`             | 0..              | `SRTO_LINGER`             | Link linger value |
 | `lossmaxttl`         | 0..              | `SRTO_LOSSMAXTTL`         | Packet reorder tolerance. |
+| `lossminttl`         | 0..              | `SRTO_LOSSMINTTL`         | Minimum (initial) packet reorder tolerance. |
 | `maxbw`              | 0..              | `SRTO_MAXBW`              | Bandwidth limit in bytes |
 | `mininputbw`         | 0..              | `SRTO_MININPUTBW`         | Minimum allowed estimate of `SRTO_INPUTBW` |
 | `messageapi`         | `bool`           | `SRTO_MESSAGEAPI`         | Enable SRT message mode. |
