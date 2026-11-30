@@ -2191,7 +2191,8 @@ TEST(Bonding, BackupFailoverNoLoss)
 // a new link attaches to the surviving group (the receiver still has the old member).
 // The transmission must continue over the new link, and the data that were
 // still in the group's sender buffer must not get lost to a sequence mismatch.
-TEST(Bonding, BackupLastLinkReplaced)
+// With wait_empty the new link is attached only after the sender group has no members at all.
+static void BackupLastLinkReplacedImpl(bool wait_empty, int rport, int dport)
 {
     using namespace std;
     using namespace std::chrono;
@@ -2205,11 +2206,11 @@ TEST(Bonding, BackupLastLinkReplaced)
     const int rcv_idle = 30000, lat = 10000;
     srt_setsockflag(lsn, SRTO_PEERIDLETIMEO, &rcv_idle, sizeof rcv_idle);
     srt_setsockflag(lsn, SRTO_RCVLATENCY, &lat, sizeof lat);
-    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", 5575, AF_INET);
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", dport, AF_INET);
     ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
     ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
 
-    srt::LinkBreaker breaker(5574, 5575);
+    srt::LinkBreaker breaker(rport, dport);
     ASSERT_TRUE(breaker.start());
 
     atomic<bool> finished {false};
@@ -2241,8 +2242,8 @@ TEST(Bonding, BackupLastLinkReplaced)
     srt_setsockflag(grp, SRTO_PEERIDLETIMEO, &idle, sizeof idle);
     srt_setsockflag(grp, SRTO_PEERLATENCY, &lat, sizeof lat);
 
-    srt::sockaddr_any ra = srt::CreateAddr("127.0.0.1", 5574, AF_INET);
-    srt::sockaddr_any da = srt::CreateAddr("127.0.0.1", 5575, AF_INET);
+    srt::sockaddr_any ra = srt::CreateAddr("127.0.0.1", rport, AF_INET);
+    srt::sockaddr_any da = srt::CreateAddr("127.0.0.1", dport, AF_INET);
     SRT_SOCKGROUPCONFIG ca = srt_prepare_endpoint(NULL, ra.get(), ra.size());
     ASSERT_NE(srt_connect_group(grp, &ca, 1), SRT_ERROR);
 
@@ -2279,6 +2280,21 @@ TEST(Bonding, BackupLastLinkReplaced)
     cout << "Members after break: " << members() << " sent(counter)=" << counter << " after ms " << duration_cast<milliseconds>(steady_clock::now() - t0).count() << endl;
     ASSERT_EQ(members(), 0u) << "Dead link not detected on the sender side";
 
+    if (wait_empty)
+    {
+        size_t listed = 1;
+        for (int i = 0; i < 300 && listed > 0; ++i)
+        {
+            SRT_SOCKGROUPDATA gd[4]; size_t n = 4;
+            srt_group_data(grp, gd, &n);
+            listed = n;
+            if (listed > 0)
+                send_one();
+        }
+        cout << "Members listed before join: " << listed << " sent(counter)=" << counter << endl;
+        ASSERT_EQ(listed, 0u) << "Dead link not removed from the sender group";
+    }
+
     SRT_SOCKGROUPCONFIG cb = srt_prepare_endpoint(NULL, da.get(), da.size());
     int cres = srt_connect_group(grp, &cb, 1);
     ASSERT_NE(cres, SRT_ERROR) << srt_getlasterror_str();
@@ -2312,4 +2328,13 @@ TEST(Bonding, BackupLastLinkReplaced)
     srt_close(grp);
     srt_close(lsn);
     breaker.finish();
+}
+TEST(Bonding, BackupLastLinkReplaced)
+{
+    BackupLastLinkReplacedImpl(false, 5574, 5575);
+}
+
+TEST(Bonding, BackupLastLinkReplacedEmptyGroup)
+{
+    BackupLastLinkReplacedImpl(true, 5576, 5577);
 }
