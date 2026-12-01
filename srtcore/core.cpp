@@ -5921,8 +5921,6 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPa
                       m_bIsFirstRTTReceived, -1, m_iSRTT, m_iRTTVar);
 #endif
 
-    m_PeerAddr = peer;
-
     uint32_t kmdata[SRTDATA_MAXSIZE];
     size_t   kmdatasize = SRTDATA_MAXSIZE;
     if (!interpretSrtHandshake(lsn, w_hs, hspkt, (kmdata), (&kmdatasize)))
