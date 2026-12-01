@@ -5839,6 +5839,7 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const CPacket& hspkt, CHandShake& w
         if (checkMappedIPv4(m_PeerAddr.sin6))
             m_TransferIPVersion = AF_INET;
     }
+    SRT_ASSERT(m_TransferIPVersion == AF_INET || m_TransferIPVersion == AF_INET6);
 
     // Uses the smaller MSS between the peers
     size_t mss_size = std::min(m_config.iMSS, w_hs.m_iMSS);
@@ -5895,6 +5896,8 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const CPacket& hspkt, CHandShake& w
         if (checkMappedIPv4(m_PeerAddr.sin6))
             m_TransferIPVersion = AF_INET;
     }
+    SRT_ASSERT(m_TransferIPVersion == AF_INET || m_TransferIPVersion == AF_INET6);
+
     m_iMaxDataPayloadSize = m_config.iMSS - (CPacket::udpHeaderSize(m_TransferIPVersion) + CPacket::HDR_SIZE);
     if (!createCrypter(HSD_RESPONDER))
     {

@@ -976,8 +976,8 @@ private:
     /// Connect to a UDT entity as per hs request. This will update
     /// required data in the entity, then update them also in the hs structure,
     /// and then send the response back to the caller.
-    /// @param lsn [in] The listener socket.
     /// @note The peer address must be already set in m_PeerAddr.
+    /// @param lsn [in] The listener socket.
     /// @param hspkt [in] The original packet that brought the handshake.
     /// @param hs [in/out] The handshake information sent by the peer side (in), negotiated value (out).
     void acceptAndRespond(CUDTSocket* lsn, const CPacket& hspkt, CHandShake& hs);
