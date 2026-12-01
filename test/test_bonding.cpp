@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <future>
 #include <thread>
 #include <chrono>
@@ -1636,4 +1638,372 @@ TEST(Bonding, ApiConfig)
     string example = "example_long_excessively";
 
     EXPECT_EQ(srt_config_add(&config, SRTO_BINDTODEVICE, (void*)example.data(), example.size()), 0);
+}
+
+
+// A link joins a group that has been transmitting for a while over another link,
+// which in the meantime has gone silent (but is not yet declared broken). The sender
+// assigns sequences from the group, so the new link must continue the same sequence
+// space, no matter how the receiver side derives its own initial values.
+namespace
+{
+const int RELAY_PORT = 5570, LISTEN_PORT = 5571;
+}
+
+static int ListenDelayCallback(void*, SRTSOCKET, int, const struct sockaddr*, const char*)
+{
+    static std::atomic<int> count {0};
+    // Stall the handshake of the second link, so that the group sequence
+    // moves away from the ISN that the caller has put into the request.
+    if (++count == 2)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    return 0;
+}
+
+TEST(Bonding, JoinRunningGroupSequence)
+{
+    using namespace std;
+    using namespace std::chrono;
+    using namespace srt;
+
+    TestInit srtinit;
+
+    SRTSOCKET lsn = srt_create_socket();
+    ASSERT_NE(lsn, SRT_INVALID_SOCK);
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+    srt_listen_callback(lsn, &ListenDelayCallback, NULL);
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", LISTEN_PORT, AF_INET);
+    ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    LinkBreaker breaker(RELAY_PORT, LISTEN_PORT);
+    ASSERT_TRUE(breaker.start());
+
+    atomic<bool> finished {false};
+    atomic<long> last_received {-1};
+
+    auto rcvthr = thread([&]() {
+        srt::sockaddr_any adr;
+        SRTSOCKET g = srt_accept(lsn, adr.get(), &adr.len);
+        ASSERT_NE(g, SRT_INVALID_SOCK);
+        const int tmo = 200;
+        srt_setsockflag(g, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+        char buf[1500];
+        while (!finished)
+        {
+            SRT_MSGCTRL mc = srt_msgctrl_default;
+            int r = srt_recvmsg2(g, buf, sizeof buf, &mc);
+            if (r > 0)
+                last_received = atol(buf);
+        }
+        srt_close(g);
+    });
+
+    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BROADCAST);
+    ASSERT_NE(grp, SRT_INVALID_SOCK);
+    // The silent link must stay alive on the sender side during the test.
+    const int idle = 25000, conntmo = 30000;
+    srt_setsockflag(grp, SRTO_PEERIDLETIMEO, &idle, sizeof idle);
+    srt_setsockflag(grp, SRTO_CONNTIMEO, &conntmo, sizeof conntmo);
+
+    srt::sockaddr_any ra = srt::CreateAddr("127.0.0.1", RELAY_PORT, AF_INET);
+    SRT_SOCKGROUPCONFIG ca = srt_prepare_endpoint(NULL, ra.get(), ra.size());
+    ASSERT_NE(srt_connect_group(grp, &ca, 1), SRT_ERROR);
+
+    long counter = 0;
+    auto send_one = [&]() {
+        char buf[160] = "";
+        snprintf(buf, sizeof buf, "%ld", counter);
+        SRT_MSGCTRL mc = srt_msgctrl_default;
+        if (srt_sendmsg2(grp, buf, sizeof buf, &mc) != SRT_ERROR)
+            ++counter;
+        this_thread::sleep_for(milliseconds(10));
+    };
+
+    // Run for a while over the first link only.
+    for (int i = 0; i < 100; ++i)
+        send_one();
+    EXPECT_GT(last_received.load(), 0);
+
+    breaker.drop = true;
+
+    // Connect the second link while data are still being sent.
+    atomic<bool> joined {false};
+    auto connthr = thread([&]() {
+        srt::sockaddr_any da = srt::CreateAddr("127.0.0.1", LISTEN_PORT, AF_INET);
+        SRT_SOCKGROUPCONFIG cb = srt_prepare_endpoint(NULL, da.get(), da.size());
+        EXPECT_NE(srt_connect_group(grp, &cb, 1), SRT_ERROR);
+        joined = true;
+    });
+
+    while (!joined)
+        send_one();
+    connthr.join();
+
+    const long sent_at_join = counter;
+
+    // The first link is deaf and is still seen as alive, so only the second one
+    // can deliver. Packets sent after the join must arrive well before the
+    // first link gets declared broken.
+    const auto deadline = steady_clock::now() + seconds(3);
+    while (steady_clock::now() < deadline && last_received.load() < sent_at_join + 20)
+        send_one();
+
+    EXPECT_GE(last_received.load(), sent_at_join + 20)
+        << "Nothing delivered over the link that joined the running group";
+
+    finished = true;
+    rcvthr.join();
+    srt_close(grp);
+    srt_close(lsn);
+    breaker.finish();
+}
+
+// Backup group: the active link A transmits, link B joins and stays idle, then A
+// goes dead. B gets activated and must deliver the whole stream, with no packet
+// skipped because of sequence differences between the links.
+TEST(Bonding, BackupFailoverNoLoss)
+{
+    using namespace std;
+    using namespace std::chrono;
+
+    srt::TestInit srtinit;
+
+    SRTSOCKET lsn = srt_create_socket();
+    ASSERT_NE(lsn, SRT_INVALID_SOCK);
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", 5573, AF_INET);
+    ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    srt::LinkBreaker breaker(5572, 5573);
+    ASSERT_TRUE(breaker.start());
+
+    atomic<bool> finished {false};
+    vector<long> got;
+
+    auto rcvthr = thread([&]() {
+        srt::sockaddr_any adr;
+        SRTSOCKET g = srt_accept(lsn, adr.get(), &adr.len);
+        ASSERT_NE(g, SRT_INVALID_SOCK);
+        const int tmo = 200;
+        srt_setsockflag(g, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+        char buf[1500];
+        while (!finished)
+        {
+            SRT_MSGCTRL mc = srt_msgctrl_default;
+            int r = srt_recvmsg2(g, buf, sizeof buf, &mc);
+            if (r > 0)
+                got.push_back(atol(buf));
+        }
+        srt_close(g);
+    });
+
+    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BACKUP);
+    ASSERT_NE(grp, SRT_INVALID_SOCK);
+    const int stab = 500;
+    srt_setsockflag(grp, SRTO_GROUPMINSTABLETIMEO, &stab, sizeof stab);
+
+    srt::sockaddr_any ra = srt::CreateAddr("127.0.0.1", 5572, AF_INET);
+    srt::sockaddr_any da = srt::CreateAddr("127.0.0.1", 5573, AF_INET);
+    SRT_SOCKGROUPCONFIG ca = srt_prepare_endpoint(NULL, ra.get(), ra.size());
+    ca.weight = 1;
+    ASSERT_NE(srt_connect_group(grp, &ca, 1), SRT_ERROR);
+
+    long counter = 0;
+    auto send_one = [&]() {
+        char buf[160] = "";
+        snprintf(buf, sizeof buf, "%ld", counter);
+        SRT_MSGCTRL mc = srt_msgctrl_default;
+        if (srt_sendmsg2(grp, buf, sizeof buf, &mc) != SRT_ERROR)
+            ++counter;
+        this_thread::sleep_for(milliseconds(10));
+    };
+
+    for (int i = 0; i < 100; ++i)
+        send_one();
+
+    // The second link joins while the first one is transmitting; lower weight keeps it idle.
+    SRT_SOCKGROUPCONFIG cb = srt_prepare_endpoint(NULL, da.get(), da.size());
+    cb.weight = 0;
+    ASSERT_NE(srt_connect_group(grp, &cb, 1), SRT_ERROR);
+
+    for (int i = 0; i < 100; ++i)
+        send_one();
+
+    breaker.drop = true;
+    const long sent_at_break = counter;
+
+    for (int i = 0; i < 300; ++i)
+        send_one();
+
+    this_thread::sleep_for(milliseconds(500));
+    finished = true;
+    rcvthr.join();
+
+    ASSERT_FALSE(got.empty());
+    EXPECT_GT(got.back(), sent_at_break + 100) << "Idle link wasn't activated";
+    long missing = 0;
+    for (size_t i = 1; i < got.size(); ++i)
+        if (got[i] > got[i - 1] + 1)
+            missing += got[i] - got[i - 1] - 1;
+    EXPECT_EQ(missing, 0) << "Packets skipped over the link switch";
+
+    srt_close(grp);
+    srt_close(lsn);
+    breaker.finish();
+}
+
+// Backup group whose only active link dies and is removed from the sender group, and then
+// a new link attaches to the surviving group (the receiver still has the old member).
+// The transmission must continue over the new link, and the data that were
+// still in the group's sender buffer must not get lost to a sequence mismatch.
+// With wait_empty the new link is attached only after the sender group has no members at all.
+static void BackupLastLinkReplacedImpl(bool wait_empty, int rport, int dport)
+{
+    using namespace std;
+    using namespace std::chrono;
+
+    srt::TestInit srtinit;
+
+    SRTSOCKET lsn = srt_create_socket();
+    ASSERT_NE(lsn, SRT_INVALID_SOCK);
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+    const int rcv_idle = 30000, lat = 10000;
+    srt_setsockflag(lsn, SRTO_PEERIDLETIMEO, &rcv_idle, sizeof rcv_idle);
+    srt_setsockflag(lsn, SRTO_RCVLATENCY, &lat, sizeof lat);
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", dport, AF_INET);
+    ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    srt::LinkBreaker breaker(rport, dport);
+    ASSERT_TRUE(breaker.start());
+
+    atomic<bool> finished {false};
+    vector<long> got;
+    atomic<int> accepted {0};
+
+    auto rcvthr = thread([&]() {
+        srt::sockaddr_any adr;
+        SRTSOCKET g = srt_accept(lsn, adr.get(), &adr.len);
+        ASSERT_NE(g, SRT_INVALID_SOCK);
+        ++accepted;
+        const int tmo = 200;
+        srt_setsockflag(g, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+        char buf[1500];
+        while (!finished)
+        {
+            SRT_MSGCTRL mc = srt_msgctrl_default;
+            int r = srt_recvmsg2(g, buf, sizeof buf, &mc);
+            if (r > 0)
+                got.push_back(atol(buf));
+        }
+        srt_close(g);
+    });
+
+    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BACKUP);
+    ASSERT_NE(grp, SRT_INVALID_SOCK);
+    const int stab = 500, idle = 1000;
+    srt_setsockflag(grp, SRTO_GROUPMINSTABLETIMEO, &stab, sizeof stab);
+    srt_setsockflag(grp, SRTO_PEERIDLETIMEO, &idle, sizeof idle);
+    srt_setsockflag(grp, SRTO_PEERLATENCY, &lat, sizeof lat);
+
+    srt::sockaddr_any ra = srt::CreateAddr("127.0.0.1", rport, AF_INET);
+    srt::sockaddr_any da = srt::CreateAddr("127.0.0.1", dport, AF_INET);
+    SRT_SOCKGROUPCONFIG ca = srt_prepare_endpoint(NULL, ra.get(), ra.size());
+    ASSERT_NE(srt_connect_group(grp, &ca, 1), SRT_ERROR);
+
+    long counter = 0;
+    auto send_one = [&]() {
+        char buf[160] = "";
+        snprintf(buf, sizeof buf, "%ld", counter);
+        SRT_MSGCTRL mc = srt_msgctrl_default;
+        if (srt_sendmsg2(grp, buf, sizeof buf, &mc) != SRT_ERROR)
+            ++counter;
+        this_thread::sleep_for(milliseconds(10));
+    };
+    auto members = [&]() {
+        SRT_SOCKGROUPDATA gd[4]; size_t n = 4;
+        srt_group_data(grp, gd, &n);
+        size_t alive = 0;
+        for (size_t i = 0; i < n && i < 4; ++i)
+            if (gd[i].memberstate != SRT_GST_BROKEN)
+                ++alive;
+        return alive;
+    };
+
+    for (int i = 0; i < 100; ++i)
+        send_one();
+
+    breaker.drop = true;
+    const long sent_at_break = counter;
+
+    // Keep sending until the sender has removed the dead link.
+    const auto t0 = steady_clock::now();
+    const auto limit = t0 + seconds(20);
+    while (members() > 0 && steady_clock::now() < limit)
+        send_one();
+    cout << "Members after break: " << members() << " sent(counter)=" << counter << " after ms " << duration_cast<milliseconds>(steady_clock::now() - t0).count() << endl;
+    ASSERT_EQ(members(), 0u) << "Dead link not detected on the sender side";
+
+    if (wait_empty)
+    {
+        size_t listed = 1;
+        for (int i = 0; i < 300 && listed > 0; ++i)
+        {
+            SRT_SOCKGROUPDATA gd[4]; size_t n = 4;
+            srt_group_data(grp, gd, &n);
+            listed = n;
+            if (listed > 0)
+                send_one();
+        }
+        cout << "Members listed before join: " << listed << " sent(counter)=" << counter << endl;
+        ASSERT_EQ(listed, 0u) << "Dead link not removed from the sender group";
+    }
+
+    SRT_SOCKGROUPCONFIG cb = srt_prepare_endpoint(NULL, da.get(), da.size());
+    int cres = srt_connect_group(grp, &cb, 1);
+    ASSERT_NE(cres, SRT_ERROR) << srt_getlasterror_str();
+    const long sent_at_join = counter;
+
+    for (int i = 0; i < 200; ++i)
+        send_one();
+
+    // Wait out the latency before the last packets are delivered.
+    this_thread::sleep_for(milliseconds(lat + 2000));
+    finished = true;
+    rcvthr.join();
+
+    long missing = 0, first_gap_at = -1;
+    for (size_t i = 1; i < got.size(); ++i)
+    {
+        if (got[i] > got[i - 1] + 1)
+        {
+            missing += got[i] - got[i - 1] - 1;
+            if (first_gap_at == -1)
+                first_gap_at = got[i - 1];
+        }
+    }
+    cout << "break at " << sent_at_break << " join at " << sent_at_join << " last got " << (got.empty() ? -1 : got.back())
+         << " missing " << missing << " first gap after " << first_gap_at << " accepted " << accepted << endl;
+
+    ASSERT_FALSE(got.empty());
+    EXPECT_GT(got.back(), sent_at_join + 100) << "Transmission didn't continue over the new link";
+    EXPECT_EQ(missing, 0) << "Packets skipped";
+
+    srt_close(grp);
+    srt_close(lsn);
+    breaker.finish();
+}
+TEST(Bonding, BackupLastLinkReplaced)
+{
+    BackupLastLinkReplacedImpl(false, 5574, 5575);
+}
+
+TEST(Bonding, BackupLastLinkReplacedEmptyGroup)
+{
+    BackupLastLinkReplacedImpl(true, 5576, 5577);
 }
