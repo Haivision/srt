@@ -235,11 +235,8 @@ public:
             // that was disconnected other than immediately closing it.
             if (m_Group.empty())
             {
-                // When the group is empty, there's no danger that this
-                // number will collide with any ISN provided by a socket.
-                // Also since now every socket will derive this ISN.
-                m_iLastSchedSeqNo = generateISN();
-                resetInitialRxSequence();
+                // Keep m_iLastSchedSeqNo: the peer's group may still be alive,
+                // so the next member must continue the same sequence domain.
                 empty = true;
             }
         }
