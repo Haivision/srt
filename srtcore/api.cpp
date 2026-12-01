@@ -987,7 +987,7 @@ int CUDTUnited::newConnection(const SRTSOCKET     listener,
             throw false; // let it jump directly into the omni exception handler
         }
 
-        ns->core().acceptAndRespond(ls, peer, hspkt, (w_hs));
+        ns->core().acceptAndRespond(ls, hspkt, (w_hs));
     }
     catch (...)
     {

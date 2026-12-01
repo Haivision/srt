@@ -147,8 +147,6 @@ public:
 
     sockaddr_any m_SelfAddr; //< local address of the socket
 
-    // XXX THIS FIELD IS DUPLICATED IN CUDT!!!
-
     SRTSOCKET m_ListenSocket; //< ID of the listener socket; 0 means this is an independent socket
 
 #if SRT_ENABLE_BONDING

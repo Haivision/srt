@@ -5822,7 +5822,7 @@ void CUDT::rewriteHandshakeData(const sockaddr_any& peer, CHandShake& w_hs)
     CIPAddress::encode(peer, (w_hs.m_piPeerIP));
 }
 
-void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPacket& hspkt, CHandShake& w_hs)
+void CUDT::acceptAndRespond(CUDTSocket* lsn, const CPacket& hspkt, CHandShake& w_hs)
 {
     HLOGC(cnlog.Debug, log << CONID() << "acceptAndRespond: setting up data according to handshake");
     const sockaddr_any& agent = lsn->m_SelfAddr;
@@ -5831,18 +5831,18 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPa
 
     m_tsRcvPeerStartTime = steady_clock::time_point(); // will be set correctly at SRT HS
 
-    m_TransferIPVersion = peer.family();
-    if (peer.family() == AF_INET6)
+    m_TransferIPVersion = m_PeerAddr.family();
+    if (m_PeerAddr.family() == AF_INET6)
     {
         // Check if the peer's address is a mapped IPv4. If so,
         // define Transfer IP version as 4 because this one will be used.
-        if (checkMappedIPv4(peer.sin6))
+        if (checkMappedIPv4(m_PeerAddr.sin6))
             m_TransferIPVersion = AF_INET;
     }
 
     // Uses the smaller MSS between the peers
     size_t mss_size = std::min(m_config.iMSS, w_hs.m_iMSS);
-    if (mss_size < MinimumMSS(peer.family()))
+    if (mss_size < MinimumMSS(m_PeerAddr.family()))
     {
         HLOGC(cnlog.Debug, log << CONID() << "acceptAndRespond: peer's MSS=" << w_hs.m_iMSS
                 << " is too small, can't accept the connection");
@@ -5883,16 +5883,16 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPa
     // get local IP address and send the peer its IP address (because UDP cannot get local IP address)
     memcpy((m_piSelfIP), w_hs.m_piPeerIP, sizeof m_piSelfIP);
     m_parent->m_SelfAddr = agent;
-    CIPAddress::decode(m_piSelfIP, peer, (m_parent->m_SelfAddr));
+    CIPAddress::decode(m_piSelfIP, m_PeerAddr, (m_parent->m_SelfAddr));
 
-    rewriteHandshakeData(peer, (w_hs));
+    rewriteHandshakeData(m_PeerAddr, (w_hs));
 
-    m_TransferIPVersion = peer.family();
-    if (peer.family() == AF_INET6)
+    m_TransferIPVersion = m_PeerAddr.family();
+    if (m_PeerAddr.family() == AF_INET6)
     {
         // Check if the peer's address is a mapped IPv4. If so,
         // define Transfer IP version as 4 because this one will be used.
-        if (checkMappedIPv4(peer.sin6))
+        if (checkMappedIPv4(m_PeerAddr.sin6))
             m_TransferIPVersion = AF_INET;
     }
     m_iMaxDataPayloadSize = m_config.iMSS - (CPacket::udpHeaderSize(m_TransferIPVersion) + CPacket::HDR_SIZE);
@@ -5907,8 +5907,8 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPa
     // Since now you can use m_pCryptoControl
 
     CInfoBlock ib;
-    ib.m_iIPversion = peer.family();
-    CInfoBlock::convert(peer, ib.m_piIP);
+    ib.m_iIPversion = m_PeerAddr.family();
+    CInfoBlock::convert(m_PeerAddr, ib.m_piIP);
     if (m_pCache->lookup(&ib) >= 0)
     {
         m_iSRTT      = ib.m_iSRTT;
