@@ -30,6 +30,12 @@ The SRT library can be installed with the help of the following package managers
   sudo apt install libsrt
   ```
 
+- [Zypper](https://en.opensuse.org/SDB:Zypper_usage)
+
+  ```
+  sudo zypper install srt
+  ```
+
 - [Conan](https://conan.io/)
 
   The SRT library package name is [`srt`](https://conan.io/center/srt).
