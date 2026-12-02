@@ -239,7 +239,7 @@ TEST_F(Crypto, KMRSP_PeerFailure_Does_Not_Downgrade_Secured)
     if (HaiCrypt_IsAESGCM_Supported() == 0)
         GTEST_SKIP() << "The crypto service provider does not support AES GCM.";
 
-    const SRT_KM_STATE wire_peerstates[] = {
+    const uint32_t wire_peerstates[] = {
         SRT_KM_S_BADSECRET,
         SRT_KM_S_NOSECRET,
         SRT_KM_S_UNSECURED,
@@ -248,7 +248,7 @@ TEST_F(Crypto, KMRSP_PeerFailure_Does_Not_Downgrade_Secured)
 #endif
         // An out-of-enum value drives the default ("IPE: unknown peer
         // error state") branch in the switch.
-        (SRT_KM_STATE)99,
+        99,
     };
 
     for (size_t i = 0; i < sizeof(wire_peerstates)/sizeof(wire_peerstates[0]); ++i)
