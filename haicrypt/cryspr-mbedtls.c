@@ -32,6 +32,10 @@ written by
 static mbedtls_ctr_drbg_context crysprMbedtls_ctr_drbg;
 static mbedtls_entropy_context crysprMbedtls_entropy;
 
+// Defined in cryspr-mbedtls-sync.cpp: mbedtls_ctr_drbg_random() under a mutex,
+// as the DRBG context above is shared between threads.
+int crysprMbedtls_CtrDrbgRandomLocked(mbedtls_ctr_drbg_context* ctx, unsigned char* out, size_t len);
+
 typedef struct tag_crysprMBedTLS_AES_cb {
         CRYSPR_cb       ccb;        /* CRYSPR control block */
         /* Add other cryptolib specific data here */
@@ -44,7 +48,7 @@ typedef struct tag_crysprMBedTLS_AES_cb {
 
 int crysprMbedtls_Prng(unsigned char *rn, int len)
 {
-    int ret = mbedtls_ctr_drbg_random( &crysprMbedtls_ctr_drbg, rn, len );
+    int ret = crysprMbedtls_CtrDrbgRandomLocked( &crysprMbedtls_ctr_drbg, rn, len );
     if (ret != 0)
     {
         return -1;
