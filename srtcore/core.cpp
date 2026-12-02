@@ -166,6 +166,7 @@ CUDT::SrtOpt::SrtOpt()
     flags[SRTO_VERSION]            = PRE;
     flags[SRTO_CONNTIMEO]          = PRE;
     flags[SRTO_LOSSMAXTTL]         = POST_SPEC;
+    flags[SRTO_LOSSMINTTL]         = POST_SPEC;
     flags[SRTO_RCVLATENCY]         = PRE;
     flags[SRTO_PEERLATENCY]        = PRE;
     flags[SRTO_MINVERSION]         = PRE;
@@ -555,7 +556,7 @@ CUDT::CUDT(CUDTSocket* parent, const CUDT& ancestor)
 
     m_SrtHsSide         = ancestor.m_SrtHsSide; // actually it sets it to HSD_RESPONDER
     m_bTLPktDrop        = ancestor.m_bTLPktDrop;
-    m_iReorderTolerance = m_config.iMaxReorderTolerance;  // Initialize with maximum value
+    m_iReorderTolerance = m_config.iMinReorderTolerance;  // Initialize with minimum value
 
     // Runtime
     m_pCache = ancestor.m_pCache;
@@ -624,7 +625,11 @@ void CUDT::setOpt(SRT_SOCKOPT optName, const void* optval, int optlen)
             break;
 
         case SRTO_LOSSMAXTTL:
-            m_iReorderTolerance = m_config.iMaxReorderTolerance;
+        case SRTO_LOSSMINTTL:
+            // Keep the current tolerance within the new limits
+            m_iReorderTolerance = max(m_config.iMinReorderTolerance,
+                    min(m_iReorderTolerance, m_config.maxReorderTolerance()));
+            break;
 
         default: break;
         }
@@ -748,6 +753,11 @@ void CUDT::getOpt(SRT_SOCKOPT optName, void *optval, int &optlen)
         optlen = sizeof(int64_t);
         break;
 #endif
+
+    case SRTO_LOSSMINTTL:
+        *(int32_t*)optval = m_config.iMinReorderTolerance;
+        optlen = sizeof(int32_t);
+        break;
 
     case SRTO_STATE:
         *(int32_t *)optval = uglobal().getStatus(m_SocketID);
@@ -1159,6 +1169,9 @@ void CUDT::open()
     memset(&m_aSuppressedMsg, 0, sizeof m_aSuppressedMsg);
     m_iPktCount      = 0;
     m_iLightACKCount = 1;
+
+    // The reorder tolerance starts from its minimum value.
+    m_iReorderTolerance = m_config.iMinReorderTolerance;
 
     // Now UDT is opened.
     m_bOpened = true;
@@ -5808,7 +5821,7 @@ void CUDT::rewriteHandshakeData(const sockaddr_any& peer, CHandShake& w_hs)
     CIPAddress::encode(peer, (w_hs.m_piPeerIP));
 }
 
-void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPacket& hspkt, CHandShake& w_hs)
+void CUDT::acceptAndRespond(CUDTSocket* lsn, const CPacket& hspkt, CHandShake& w_hs)
 {
     HLOGC(cnlog.Debug, log << CONID() << "acceptAndRespond: setting up data according to handshake");
     const sockaddr_any& agent = lsn->m_SelfAddr;
@@ -5817,18 +5830,19 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPa
 
     m_tsRcvPeerStartTime = steady_clock::time_point(); // will be set correctly at SRT HS
 
-    m_TransferIPVersion = peer.family();
-    if (peer.family() == AF_INET6)
+    m_TransferIPVersion = m_PeerAddr.family();
+    if (m_PeerAddr.family() == AF_INET6)
     {
         // Check if the peer's address is a mapped IPv4. If so,
         // define Transfer IP version as 4 because this one will be used.
-        if (checkMappedIPv4(peer.sin6))
+        if (checkMappedIPv4(m_PeerAddr.sin6))
             m_TransferIPVersion = AF_INET;
     }
+    SRT_ASSERT(m_TransferIPVersion == AF_INET || m_TransferIPVersion == AF_INET6);
 
     // Uses the smaller MSS between the peers
     size_t mss_size = std::min(m_config.iMSS, w_hs.m_iMSS);
-    if (mss_size < MinimumMSS(peer.family()))
+    if (mss_size < MinimumMSS(m_PeerAddr.family()))
     {
         HLOGC(cnlog.Debug, log << CONID() << "acceptAndRespond: peer's MSS=" << w_hs.m_iMSS
                 << " is too small, can't accept the connection");
@@ -5869,18 +5883,20 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPa
     // get local IP address and send the peer its IP address (because UDP cannot get local IP address)
     memcpy((m_piSelfIP), w_hs.m_piPeerIP, sizeof m_piSelfIP);
     m_parent->m_SelfAddr = agent;
-    CIPAddress::decode(m_piSelfIP, peer, (m_parent->m_SelfAddr));
+    CIPAddress::decode(m_piSelfIP, m_PeerAddr, (m_parent->m_SelfAddr));
 
-    rewriteHandshakeData(peer, (w_hs));
+    rewriteHandshakeData(m_PeerAddr, (w_hs));
 
-    m_TransferIPVersion = peer.family();
-    if (peer.family() == AF_INET6)
+    m_TransferIPVersion = m_PeerAddr.family();
+    if (m_PeerAddr.family() == AF_INET6)
     {
         // Check if the peer's address is a mapped IPv4. If so,
         // define Transfer IP version as 4 because this one will be used.
-        if (checkMappedIPv4(peer.sin6))
+        if (checkMappedIPv4(m_PeerAddr.sin6))
             m_TransferIPVersion = AF_INET;
     }
+    SRT_ASSERT(m_TransferIPVersion == AF_INET || m_TransferIPVersion == AF_INET6);
+
     m_iMaxDataPayloadSize = m_config.iMSS - (CPacket::udpHeaderSize(m_TransferIPVersion) + CPacket::HDR_SIZE);
     if (!createCrypter(HSD_RESPONDER))
     {
@@ -5893,8 +5909,8 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPa
     // Since now you can use m_pCryptoControl
 
     CInfoBlock ib;
-    ib.m_iIPversion = peer.family();
-    CInfoBlock::convert(peer, ib.m_piIP);
+    ib.m_iIPversion = m_PeerAddr.family();
+    CInfoBlock::convert(m_PeerAddr, ib.m_piIP);
     if (m_pCache->lookup(&ib) >= 0)
     {
         m_iSRTT      = ib.m_iSRTT;
@@ -5906,8 +5922,6 @@ void CUDT::acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPa
     s_rtt_trace.trace(steady_clock::now(), "Accept", -1, -1,
                       m_bIsFirstRTTReceived, -1, m_iSRTT, m_iRTTVar);
 #endif
-
-    m_PeerAddr = peer;
 
     uint32_t kmdata[SRTDATA_MAXSIZE];
     size_t   kmdatasize = SRTDATA_MAXSIZE;
@@ -8691,11 +8705,31 @@ bool CUDT::revokeACKedSequences(int32_t ackdata_seqno, int32_t& w_last_sent_seqn
 {
     // NOTE: ackdata_seqno is the sequence number of the packet next to the last
     // received one (past-the-end so to say).
-    w_last_sent_seqno = m_iSndCurrSeqNo;
-
     // See "Receiving ACK - safety considerations" in docs/dev/acknowledgement.md
-    // NOTE: If this is set to false, the link will get broken immediately.
-    bool valid_sndbuf_revoke = true;
+
+    {
+        // Validate the ACK against the last sent sequence BEFORE touching
+        // the sender buffer, for both LITE and FULL ACKs.
+        UniqueLock ack_lock(m_RecvAckLock);
+        w_last_sent_seqno = m_iSndCurrSeqNo;
+
+        if (CSeqNo::seqcmp(ackdata_seqno, CSeqNo::incseq(w_last_sent_seqno)) > 0)
+        {
+            ack_lock.unlock();
+
+            // this should not happen: attack or bug
+            LOGC(gglog.Error,
+                    log << CONID() << "ATTACK/IPE: incoming ack seq " << ackdata_seqno << " exceeds current "
+                    << w_last_sent_seqno << " by " << (CSeqNo::seqoff(w_last_sent_seqno, ackdata_seqno) - 1) << "! - BREAKING");
+            m_State          = CUDT::SSS_BROKEN;
+            m_iBrokenCounter = 0;
+            setAgentCloseReason(SRT_CLS_IPE);
+
+            updateBrokenConnection();
+            completeBrokenConnectionDependencies(SRT_ESECFAIL); // LOCKS!
+            return false;
+        }
+    }
 
 #if SRT_ENABLE_BONDING
     // This is a cache of the value to be updated for BACKUP groups; this value
@@ -8778,7 +8812,7 @@ bool CUDT::revokeACKedSequences(int32_t ackdata_seqno, int32_t& w_last_sent_seqn
     m_stats.sndDurationCounter = currtime;
     m_StatsLock.unlock();
 
-    return valid_sndbuf_revoke;
+    return true;
 }
 
 bool CUDT::processCtrlAck(const CPacket &ctrlpkt, const steady_clock::time_point& currtime)
@@ -8897,25 +8931,8 @@ bool CUDT::processCtrlAck(const CPacket &ctrlpkt, const steady_clock::time_point
         // group, while taking the latest of this value from socket and group,
         // this time under a lock.
 
-        if (CSeqNo::seqcmp(last_sent_seqno, m_iSndCurrSeqNo) < 0)
-            last_sent_seqno = m_iSndCurrSeqNo;
-
-        if (CSeqNo::seqcmp(ackdata_seqno, CSeqNo::incseq(last_sent_seqno)) > 0)
-        {
-            ack_lock.unlock();
-
-            // this should not happen: attack or bug
-            LOGC(gglog.Error,
-                    log << CONID() << "ATTACK/IPE: incoming ack seq " << ackdata_seqno << " exceeds current "
-                    << last_sent_seqno << " by " << (CSeqNo::seqoff(last_sent_seqno, ackdata_seqno) - 1) << "! - BREAKING");
-            m_State          = CUDT::SSS_BROKEN;
-            m_iBrokenCounter = 0;
-            setAgentCloseReason(SRT_CLS_IPE);
-
-            updateBrokenConnection();
-            completeBrokenConnectionDependencies(SRT_ESECFAIL); // LOCKS!
-            return false;
-        }
+        // NOTE: the ACK was already validated against the last sent
+        // sequence in revokeACKedSequences(), before revoking the buffer.
 
         if (CSeqNo::seqcmp(ackdata_seqno, m_iSndLastAck) >= 0)
         {
@@ -9570,10 +9587,20 @@ bool CUDT::processCtrlDropReq(const CPacket& ctrlpkt)
     // and clears nearly the entire receive buffer (DoS primitive). The
     // analogous LOSSREPORT path already rejects reversed ranges.
 
-    // This is for check only - one packet read will not spoil it
-    m_RcvBufferLock.lock();
-    const int32_t hookseq_begin = m_pRcvBuffer->getStartSeqNo();
-    m_RcvBufferLock.unlock();
+    // This is for check only - one packet read will not spoil it.
+    // A group member has no receiver buffer of its own, the group one is used.
+    int32_t hookseq_begin;
+#if SRT_ENABLE_BONDING
+    if (m_parent->m_GroupOf)
+    {
+        hookseq_begin = m_parent->m_GroupOf->getOldestRcvSeqNo();
+    }
+    else
+#endif
+    {
+        ScopedLock rblock(m_RcvBufferLock);
+        hookseq_begin = m_pRcvBuffer->getStartSeqNo();
+    }
 
     int dist_begin = CSeqNo::seqoff(dropdata[0], hookseq_begin);
     int dist_rel = CSeqNo::seqoff(dropdata[0], dropdata[1]);
@@ -9590,6 +9617,39 @@ bool CUDT::processCtrlDropReq(const CPacket& ctrlpkt)
         LOGC(inlog.Warn, log << CONID() << "EPE: rcv DROPREQ rng %"
             << dropdata[0] << " - %" << dropdata[1] << " - REVERSED RANGE, DISCARDING");
         return false;
+    }
+
+    // Live mode never legitimately sends DROPREQ. Dropping what is already
+    // received or already passed makes no difference, but forgetting any missing
+    // packet is acceptable only with TLPKTDROP. Without it a contiguous stream
+    // is required and it cannot be recovered anymore, so the connection is broken.
+    if (m_bTsbPd && !m_bTLPktDrop)
+    {
+        bool missing = false;
+#if SRT_ENABLE_BONDING
+        if (m_parent->m_GroupOf)
+        {
+            missing = m_parent->m_GroupOf->hasMissingInRange(dropdata[0], dropdata[1]);
+        }
+        else
+#endif
+        {
+            ScopedLock rblock(m_RcvBufferLock);
+            missing = m_pRcvBuffer->hasMissingInRange(dropdata[0], dropdata[1]);
+        }
+
+        if (missing)
+        {
+            LOGC(inlog.Warn, log << CONID() << "DROPREQ %" << dropdata[0] << "-%" << dropdata[1]
+                    << " would discard missing packets with TLPKTDROP off - BREAKING");
+            m_State = CUDT::SSS_BROKEN;
+            m_iBrokenCounter = 0;
+            setAgentCloseReason(SRT_CLS_ROGUE);
+
+            updateBrokenConnection();
+            completeBrokenConnectionDependencies(SRT_ECONNLOST); // LOCKS!
+            return false;
+        }
     }
 
     bool is_socket_buffer = true;
@@ -10799,7 +10859,12 @@ CUDT::PackResult CUDT::postExtractUniqueData(int current_sequence_number, const 
             ScopedLock ackguard(m_RecvAckLock);
             m_iSndCurrSeqNo = w_packet.seqno();
             m_iSndLastAck     = w_packet.seqno();
-            m_pSndBuffer->overrideFirstSeqNo(w_packet.seqno());
+            if (!m_pSndBuffer->overrideFirstSeqNo(w_packet.seqno()))
+            {
+                LOGC(qslog.Error, log << CONID() << "IPE: packUniqueData: sender buffer not rebased to %"
+                        << w_packet.seqno() << " (busy packets present); keeping its base %"
+                        << m_pSndBuffer->firstSeqNo());
+            }
             m_iSndLastFullAck = w_packet.seqno();
             m_iSndLastAck2    = w_packet.seqno();
         }
@@ -12056,7 +12121,7 @@ int CUDT::processData(CUnit* in_unit, CRcvQueue* provider)
         if (m_iConsecOrderedDelivery >= 50)
         {
             m_iConsecOrderedDelivery = 0;
-            if (m_iReorderTolerance > 0)
+            if (m_iReorderTolerance > m_config.iMinReorderTolerance)
             {
                 m_iReorderTolerance--;
                 m_StatsLock.lock();
@@ -12126,7 +12191,7 @@ void CUDT::unlose(const CPacket &packet)
             m_StatsLock.unlock();
             if (seqdiff > m_iReorderTolerance)
             {
-                const int new_tolerance = min(seqdiff, m_config.iMaxReorderTolerance);
+                const int new_tolerance = min(seqdiff, m_config.maxReorderTolerance());
                 HLOGC(qrlog.Debug, log << "Belated by " << seqdiff << " seqs - Reorder tolerance "
                         << (new_tolerance == m_iReorderTolerance ? "REMAINS with " : "increased to ") << new_tolerance);
                 m_iReorderTolerance = new_tolerance;
@@ -12177,7 +12242,7 @@ void CUDT::unlose(const CPacket &packet)
             if (m_iConsecEarlyDelivery >= 10)
             {
                 m_iConsecEarlyDelivery = 0;
-                if (m_iReorderTolerance > 0)
+                if (m_iReorderTolerance > m_config.iMinReorderTolerance)
                 {
                     m_iReorderTolerance--;
                     m_StatsLock.lock();
@@ -12272,6 +12337,28 @@ void CUDT::dropFromLossLists(int32_t from, int32_t to)
                       m_FreshLoss.begin() + delete_index); // with delete_index == 0 will do nothing
 }
 
+namespace
+{
+// Per-process random secret mixed into every cookie. It makes cookies
+// unpredictable for an off-path attacker, and also makes it practically
+// impossible for two independent peers (e.g. in rendezvous mode) to
+// generate the same cookie value.
+static std::string makeCookieSecret()
+{
+    std::string secret(32, 'A');
+    for (size_t i = 0; i < secret.size(); ++i)
+        secret[i] = char('A' + sync::genRandomInt(0, 25));
+    return secret;
+}
+
+// The initialization expression of a local static is executed exactly once.
+static const std::string& cookieSecret()
+{
+    static const std::string s_secret = makeCookieSecret();
+    return s_secret;
+}
+} // namespace
+
 // This function, as the name states, should bake a new cookie.
 int32_t CUDT::bake(const sockaddr_any& addr, int32_t current_cookie, int correction)
 {
@@ -12294,14 +12381,15 @@ int32_t CUDT::bake(const sockaddr_any& addr, int32_t current_cookie, int correct
         int64_t timestamp = (count_microseconds(steady_clock::now() - start_time) / 60000000) + distractor +
                             correction; // secret changes every one minute
         stringstream cookiestr;
-        cookiestr << clienthost << ":" << clientport << ":" << timestamp;
+        cookiestr << cookieSecret() << ":" << clienthost << ":" << clientport << ":" << timestamp;
         union {
             unsigned char cookie[16];
             int32_t       cookie_val;
         };
         CMD5::compute(cookiestr.str().c_str(), cookie);
 
-        if (cookie_val != current_cookie)
+        // 0 means "no cookie" in the rendezvous contest, so never produce it.
+        if (cookie_val != current_cookie && cookie_val != 0)
             return cookie_val;
 
         ++distractor;

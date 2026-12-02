@@ -18,6 +18,7 @@
 #include <deque>
 
 #include "packetfilter_api.h"
+#include "utilities.h"
 
 namespace srt {
 

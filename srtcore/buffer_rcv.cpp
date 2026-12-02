@@ -1818,6 +1818,25 @@ int32_t CRcvBuffer::getFirstLossSeq(int32_t fromseq, int32_t* pw_end)
     return ret_seq;
 }
 
+bool CRcvBuffer::hasMissingInRange(int32_t lo, int32_t hi) const
+{
+    const int off_hi = CSeqNo::seqoff(m_iStartSeqNo.val(), hi);
+    if (off_hi < 0)
+        return false; // all already passed
+
+    // Beyond the youngest received packet everything is missing.
+    if (off_hi >= m_iMaxPosOff)
+        return true;
+
+    const int off_lo = std::max(0, CSeqNo::seqoff(m_iStartSeqNo.val(), lo));
+    for (int off = off_lo; off <= off_hi; ++off)
+    {
+        if (m_entries[incPos(m_iStartPos, off)].status == EntryState_Empty)
+            return true;
+    }
+    return false;
+}
+
 bool CRcvBuffer::condenseUnit(UnitHandle& w_u, int32_t muxid)
 {
     if (m_pUnitPool)

@@ -961,11 +961,11 @@ private:
     /// Connect to a UDT entity as per hs request. This will update
     /// required data in the entity, then update them also in the hs structure,
     /// and then send the response back to the caller.
-    /// @param agent [in] The address to which the UDT entity is bound.
-    /// @param peer [in] The address of the listening UDT entity.
+    /// @note The peer address must be already set in m_PeerAddr.
+    /// @param lsn [in] The listener socket.
     /// @param hspkt [in] The original packet that brought the handshake.
     /// @param hs [in/out] The handshake information sent by the peer side (in), negotiated value (out).
-    void acceptAndRespond(CUDTSocket* lsn, const sockaddr_any& peer, const CPacket& hspkt, CHandShake& hs);
+    void acceptAndRespond(CUDTSocket* lsn, const CPacket& hspkt, CHandShake& hs);
 
     SRT_TSA_NEEDS_LOCKED(m_ConnectionLock)
     bool createSendHSResponse(uint32_t* kmdata, size_t kmdatasize, const CNetworkInterface& hsaddr, CHandShake& w_hs) ATR_NOTHROW;

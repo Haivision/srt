@@ -694,11 +694,12 @@ the preceding packets lost, and sending the loss report.
 The internal algorithm checks the order of incoming packets and adjusts the tolerance based on the reorder
 distance (**pktReorderTolerance**), but not to a value higher than the maximum (`SRTO_LOSSMAXTTL`).
 
-SRT starts from tolerance value set in `SRTO_LOSSMAXTTL` (initial tolerance is set to 0 in SRT v1.4.0 and prior versions).
+SRT starts from tolerance value set in `SRTO_LOSSMINTTL` (0 by default). If `SRTO_LOSSMAXTTL` is not
+greater than `SRTO_LOSSMINTTL`, the tolerance stays fixed at `SRTO_LOSSMINTTL`.
 Once the receiver receives the first reordered packet, it increases the tolerance to the distance in the sequence
 discontinuity of the two packets. \
 After 10 consecutive original (not retransmitted) packets come in order, the reorder distance
-is decreased by 1 for every such packet.
+is decreased by 1 for every such packet, but not below `SRTO_LOSSMINTTL`.
 
 For example, assume packets with the following sequence
 numbers are being received: \

@@ -190,8 +190,9 @@ void CUDTSocket::setClosed()
 void CUDTSocket::setBrokenClosed()
 {
     m_UDT.m_iBrokenCounter = 60;
-    m_UDT.m_State = CUDT::SSS_BROKEN;
     setClosed();
+    // setClosed() sets the CLOSED state, but GC collects only BROKEN sockets
+    m_UDT.m_State = CUDT::SSS_BROKEN;
 }
 
 bool CUDTSocket::readReady() const
@@ -903,7 +904,7 @@ int CUDTUnited::newConnection(const SRTSOCKET     listener,
         ScopedLock lck(ls->core().m_ConnectionLock);
         ns = new CUDTSocket(*ls);
         // No need to check the peer, this is the address from which the request has come.
-        ns->m_PeerAddr = peer;
+        ns->core().m_PeerAddr = peer;
     }
     catch (...)
     {
@@ -986,7 +987,7 @@ int CUDTUnited::newConnection(const SRTSOCKET     listener,
             throw false; // let it jump directly into the omni exception handler
         }
 
-        ns->core().acceptAndRespond(ls, peer, hspkt, (w_hs));
+        ns->core().acceptAndRespond(ls, hspkt, (w_hs));
     }
     catch (...)
     {
@@ -1090,7 +1091,7 @@ int CUDTUnited::newConnection(const SRTSOCKET     listener,
         ls->m_AcceptLock.lock();
         try
         {
-            ls->m_QueuedSockets[ns->id()] = ns->m_PeerAddr;
+            ls->m_QueuedSockets[ns->id()] = ns->core().m_PeerAddr;
             HLOGC(cnlog.Debug, log << "newConnection: Socket @" << ns->id() << " added to queued of @" << ls->id());
         }
         catch (...)
@@ -1711,8 +1712,8 @@ SRTSOCKET CUDTUnited::accept(const SRTSOCKET listen, sockaddr* pw_addr, int* pw_
 
     if (pw_addr != NULL && pw_addrlen != NULL)
     {
-        memcpy((pw_addr), s->m_PeerAddr.get(), s->m_PeerAddr.size());
-        *pw_addrlen = s->m_PeerAddr.size();
+        memcpy((pw_addr), s->core().m_PeerAddr.get(), s->core().m_PeerAddr.size());
+        *pw_addrlen = s->core().m_PeerAddr.size();
     }
 
     return u;
@@ -2520,8 +2521,6 @@ void CUDTUnited::connectIn(CUDTSocket* s, const sockaddr_any& target_addr, int32
      */
     try
     {
-        // record peer address
-        s->m_PeerAddr = target_addr;
         s->core().startConnect(target_addr, forced_isn);
     }
     catch (const CUDTException&) // Interceptor, just to change the state.
@@ -2998,11 +2997,11 @@ void CUDTUnited::getpeername(const SRTSOCKET u, sockaddr* pw_name, int* pw_namel
     if (s->core().m_State != CUDT::SSS_CONNECTED)
         throw CUDTException(MJ_CONNECTION, MN_NOCONN, 0);
 
-    const int len = s->m_PeerAddr.size();
+    const int len = s->core().m_PeerAddr.size();
     if (*pw_namelen < len)
         throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
 
-    memcpy((pw_name), &s->m_PeerAddr.sa, len);
+    memcpy((pw_name), &s->core().m_PeerAddr.sa, len);
     *pw_namelen = len;
 }
 
@@ -3496,7 +3495,7 @@ CUDTSocket* CUDTUnited::locatePeer(const sockaddr_any& peer, const SRTSOCKET id,
         if (k == m_Sockets.end())
             continue;
 
-        if (k->second->m_PeerAddr == peer)
+        if (k->second->core().m_PeerAddr == peer)
         {
             return k->second;
         }
@@ -4397,7 +4396,7 @@ bool CUDTUnited::updateListenerMux(CUDTSocket* s, const CUDTSocket* ls)
     HLOGC(smlog.Debug,
           log << "updateListenerMux: finding muxer of listener socket @" << ls->id() << " muxid=" << ls->m_iMuxID
               << " bound=" << ls->m_SelfAddr.str() << " FOR @" << s->id() << " addr=" << s->m_SelfAddr.str()
-              << "_->_" << s->m_PeerAddr.str());
+              << "_->_" << s->core().m_PeerAddr.str());
 
     // First thing that should be certain here is that there should exist
     // a muxer with the ID written in the listener socket's mux ID.
@@ -4433,7 +4432,7 @@ bool CUDTUnited::updateListenerMux(CUDTSocket* s, const CUDTSocket* ls)
             if (m.selfAddr().hport() == port)
             {
                 HLOGC(smlog.Debug, log << "updateListenerMux: reusing muxer: " << that_muxer);
-                if (m.selfAddr().family() == s->m_PeerAddr.family())
+                if (m.selfAddr().family() == s->core().m_PeerAddr.family())
                 {
                     mux = &m; // best match
                     break;
