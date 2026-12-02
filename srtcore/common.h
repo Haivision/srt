@@ -323,8 +323,6 @@ public: // Legacy Error Code
 };
 
 
-const int64_t BW_INFINITE =  1000000000/8;         //Infinite=> 1 Gbps
-
 
 // Special parameter for TEV_CHECKTIMER
 enum ECheckTimerStage
