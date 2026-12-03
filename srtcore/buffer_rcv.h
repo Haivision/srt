@@ -77,6 +77,10 @@ public:
     /// Insert a unit into a free cell found by findInsertPos(), without verification.
     void insertAt(int offset, int pos, CUnit* unit);
 
+    /// Mark a free cell found by findInsertPos() as dropped, as if a packet had been
+    /// inserted there and then dropped. This allows the acknowledgement to move past it.
+    void dropAt(int offset, int pos);
+
     /// Drop packets in the receiver buffer from the current position up to the seqno (excluding seqno).
     /// @param [in] seqno drop units up to this sequence number
     /// @return number of dropped (missing) and discarded (available) packets as a pair(dropped, discarded).

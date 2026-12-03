@@ -223,6 +223,28 @@ void CRcvBuffer::insertAt(int offset, int pos, CUnit* unit)
     updateNonreadPos();
 }
 
+void CRcvBuffer::dropAt(int offset, int pos)
+{
+    SRT_ASSERT(offset >= 0 && offset < (int)capacity());
+    SRT_ASSERT(pos == (m_iStartPos + offset) % int(m_szSize));
+    SRT_ASSERT(m_entries[pos].status == EntryState_Empty);
+    SRT_ASSERT(m_entries[pos].pUnit == NULL);
+
+    if (offset >= m_iMaxPosOff)
+        m_iMaxPosOff = offset + 1;
+
+    m_entries[pos].status = EntryState_Drop;
+
+    // Same as in dropMessage(): check if the dropped cell is before m_iFirstNonreadPos.
+    const bool needUpdateNonreadPos = (offset <= getRcvDataSize());
+    releaseNextFillerEntries();
+    if (needUpdateNonreadPos)
+    {
+        m_iFirstNonreadPos = m_iStartPos;
+        updateNonreadPos();
+    }
+}
+
 std::pair<int, int> CRcvBuffer::dropUpTo(int32_t seqno)
 {
     IF_RCVBUF_DEBUG(ScopedLog scoped_log);

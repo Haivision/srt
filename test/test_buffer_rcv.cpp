@@ -378,6 +378,36 @@ TEST_F(CRcvBufferReadMsg, InsertAt)
     EXPECT_TRUE(verifyPayload(buff.data(), m_payload_sz, m_init_seqno));
 }
 
+TEST_F(CRcvBufferReadMsg, DropAt)
+{
+    auto& rcv_buffer = *m_rcv_buffer.get();
+    const int32_t seq1 = CSeqNo::incseq(m_init_seqno);
+    const int32_t seq2 = CSeqNo::incseq(seq1);
+    int offset = -1, pos = -1;
+
+    // Dropping a free cell at the head moves the buffer (and the ACK point) past it.
+    ASSERT_EQ(rcv_buffer.findInsertPos(m_init_seqno, offset, pos), 0);
+    rcv_buffer.dropAt(offset, pos);
+    EXPECT_EQ(rcv_buffer.getStartSeqNo(), seq1);
+    EXPECT_EQ(rcv_buffer.getFirstNonreadSeqNo(), seq1);
+    EXPECT_TRUE(rcv_buffer.empty());
+
+    // Dropping a cell after a gap keeps it occupied until the gap is filled and read.
+    ASSERT_EQ(rcv_buffer.findInsertPos(seq2, offset, pos), 0);
+    rcv_buffer.dropAt(offset, pos);
+    EXPECT_EQ(rcv_buffer.getStartSeqNo(), seq1);
+    EXPECT_EQ(rcv_buffer.getFirstNonreadSeqNo(), seq1);
+    EXPECT_EQ(rcv_buffer.findInsertPos(seq2, offset, pos), -1);
+
+    EXPECT_EQ(addMessage(1, 2, seq1), 0);
+    array<char, m_payload_sz> buff;
+    EXPECT_EQ(readMessage(buff.data(), buff.size()), int(m_payload_sz));
+    EXPECT_TRUE(verifyPayload(buff.data(), m_payload_sz, seq1));
+    EXPECT_EQ(rcv_buffer.getStartSeqNo(), CSeqNo::incseq(seq2));
+    EXPECT_TRUE(rcv_buffer.empty());
+    EXPECT_EQ(m_unit_queue->size(), m_unit_queue->capacity());
+}
+
 TEST_F(CRcvBufferReadMsg, PacketDropBySeqNo)
 {
     // Add two packets.

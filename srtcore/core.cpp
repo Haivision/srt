@@ -10974,8 +10974,12 @@ int srt::CUDT::handleSocketPacketReception(const vector<CUnit*>& incoming, bool&
         // never been received, so that it is recovered by the regular loss handling
         // (retransmission or packet filter) (see #2626 and #3392).
         // The cell is located once: the buffer can't change while m_RcvBufferLock is held.
+        // An exception is a live stream when the key is still pending (SRT_KM_S_SECURING):
+        // a pre-1.3.0 (HSv4) peer sends its key only after it receives an ACK, so the packet
+        // is treated as received and dropped, the same way as in 1.5.7, for the ACK to advance.
         bool decrypt_successful   = false;
         bool rejected             = false;
+        bool drop_undecrypted     = false;
         const char* reject_reason SRT_ATR_UNUSED = "";
         int buf_offset, buf_pos;
         const int cell_status = m_pRcvBuffer->findInsertPos(rpkt.seqno(), (buf_offset), (buf_pos));
@@ -10990,8 +10994,19 @@ int srt::CUDT::handleSocketPacketReception(const vector<CUnit*>& incoming, bool&
                 u->m_Packet.setRexmitFlag(retransmitted); // Recover the flag.
 
                 decrypt_successful = (rc == ENCS_CLEAR);
-                rejected           = !decrypt_successful;
-                reject_reason      = "Decryption failed";
+                if (!decrypt_successful)
+                {
+                    if (m_bTsbPd && m_pCryptoControl && m_pCryptoControl->m_RcvKmState == SRT_KM_S_SECURING)
+                    {
+                        drop_undecrypted = true;
+                        reject_reason    = "Decryption key not yet received";
+                    }
+                    else
+                    {
+                        rejected      = true;
+                        reject_reason = "Decryption failed";
+                    }
+                }
             }
             else if (m_pCryptoControl && m_pCryptoControl->m_RcvKmState != SRT_KM_S_UNSECURED)
             {
@@ -11008,23 +11023,36 @@ int srt::CUDT::handleSocketPacketReception(const vector<CUnit*>& incoming, bool&
             IF_HEAVY_LOGGING(exc_type = "UNACKED");
             adding_successful = false;
         }
-        else if (rejected)
+        else if (rejected || drop_undecrypted)
         {
             adding_successful = false;
-            IF_HEAVY_LOGGING(exc_type = "UNDECRYPTED");
 
-            // The packet filter has already seen this packet: make it forget it.
-            // The packet is left unmodified by a failed decryption.
-            if (m_PacketFilter)
-                m_PacketFilter.forget(rpkt, (w_filter_loss_seqs));
+            if (drop_undecrypted)
+            {
+                IF_HEAVY_LOGGING(exc_type = "DROPPED");
+                m_pRcvBuffer->dropAt(buf_offset, buf_pos);
+                w_new_inserted = true;
+            }
+            else
+            {
+                IF_HEAVY_LOGGING(exc_type = "UNDECRYPTED");
+
+                // The packet filter has already seen this packet: make it forget it.
+                // The packet is left unmodified by a failed decryption.
+                if (m_PacketFilter)
+                    m_PacketFilter.forget(rpkt, (w_filter_loss_seqs));
+            }
 
             const steady_clock::time_point tnow = steady_clock::now();
             ScopedLock lg(m_StatsLock);
             m_stats.rcvr.undecrypted.count(stats::BytesPackets(rpkt.getLength(), 1));
+            if (drop_undecrypted)
+                m_stats.rcvr.dropped.count(stats::BytesPackets(rpkt.getLength(), 1));
             string why;
             if (frequentLogAllowed(FREQLOGFA_ENCRYPTION_FAILURE, tnow, (why)))
             {
-                LOGC(qrlog.Warn, log << CONID() << reject_reason << " (seqno %" << u->m_Packet.getSeqNo() << "), ignored"
+                LOGC(qrlog.Warn, log << CONID() << reject_reason << " (seqno %" << u->m_Packet.getSeqNo() << "), "
+                    << (drop_undecrypted ? "dropped" : "ignored")
                     << ". pktRcvUndecryptTotal=" << m_stats.rcvr.undecrypted.total.count() << "." << why);
             }
 #if SRT_ENABLE_FREQUENT_LOG_TRACE
@@ -11091,7 +11119,7 @@ int srt::CUDT::handleSocketPacketReception(const vector<CUnit*>& incoming, bool&
 
         // Decryption should have made the crypto flags EK_NOENC.
         // Otherwise it's an error.
-        if (adding_successful)
+        if (adding_successful || drop_undecrypted)
         {
             HLOGC(qrlog.Debug,
                       log << CONID()
