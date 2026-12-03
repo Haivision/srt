@@ -42,3 +42,12 @@ scl enable devtoolset-3 bash
 ./configure --use-static-libstdc++ --with-compiler-prefix=/opt/rh/devtoolset-3/root/usr/bin/
 make
 ```
+
+## openSUSE
+
+```shell
+sudo zypper refresh
+sudo zypper install tcl pkg-config cmake libopenssl-devel gcc gcc-c++ make automake
+./configure
+make
+```
