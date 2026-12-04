@@ -2400,18 +2400,18 @@ TEST(Bonding, IdGeneratorRollover)
     TestGroupIdentity::getGenerator((saved_gen), (saved_init));
 
     MAKE_UNIQUE_SOCK(sock1, "Sock1", srt_create_socket());
-    MAKE_UNIQUE_SOCK(grp1, "Grp1", srt_create_group(SRT_GTYPE_BROADCAST));
+    MAKE_UNIQUE_SOCK(group1, "Grp1", srt_create_group(SRT_GTYPE_BROADCAST));
 
     TestGroupIdentity::forceRollover(sock1);
     MAKE_UNIQUE_SOCK(sock2, "Sock2", srt_create_socket());
     EXPECT_NE(sock2, SRT_INVALID_SOCK);
     EXPECT_NE(sock2, sock1);
 
-    TestGroupIdentity::forceRollover(grp1);
-    MAKE_UNIQUE_SOCK(grp2, "Grp2", srt_create_group(SRT_GTYPE_BROADCAST));
-    EXPECT_NE(grp2, SRT_INVALID_SOCK);
-    EXPECT_NE(grp2, grp1);
-    EXPECT_EQ(grp2 & SRTGROUP_MASK, SRTGROUP_MASK);
+    TestGroupIdentity::forceRollover(group1);
+    MAKE_UNIQUE_SOCK(group2, "Grp2", srt_create_group(SRT_GTYPE_BROADCAST));
+    EXPECT_NE(group2, SRT_INVALID_SOCK);
+    EXPECT_NE(group2, group1);
+    EXPECT_EQ(group2 & SRTGROUP_MASK, SRTGROUP_MASK);
 
     // Restore the "not rolled over" state, but keep the current position
     // so that IDs of the sockets just closed aren't reused.
@@ -2430,11 +2430,11 @@ TEST(Bonding, PeerGroupInstanceMatch)
 
     EXPECT_NE(TestGroupIdentity::glob().instanceID(), uint64_t(0));
 
-    MAKE_UNIQUE_SOCK(grp1, "Grp1", srt_create_group(SRT_GTYPE_BROADCAST));
-    MAKE_UNIQUE_SOCK(grp2, "Grp2", srt_create_group(SRT_GTYPE_BROADCAST));
+    MAKE_UNIQUE_SOCK(group1, "Grp1", srt_create_group(SRT_GTYPE_BROADCAST));
+    MAKE_UNIQUE_SOCK(group2, "Grp2", srt_create_group(SRT_GTYPE_BROADCAST));
 
-    CUDTGroup* g1 = TestGroupIdentity::group(grp1);
-    CUDTGroup* g2 = TestGroupIdentity::group(grp2);
+    CUDTGroup* g1 = TestGroupIdentity::group(group1);
+    CUDTGroup* g2 = TestGroupIdentity::group(group2);
     ASSERT_NE(g1, (CUDTGroup*)NULL);
     ASSERT_NE(g2, (CUDTGroup*)NULL);
 
