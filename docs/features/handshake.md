@@ -1178,7 +1178,26 @@ The `SRT_CMD_HSREQ` message contains three 32-bit fields designated as:
    |(HSv4)  TsbPd Resv = 0         |     TsbPdDelay {20..8000}     |
    |(HSv5) RcvTsbPdDelay {20..8000}|   SndTsbPdDelay {20..8000}    |
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |              (HSv5, optional) Instance ID (high)              |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |              (HSv5, optional) Instance ID (low)               |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
+
+In HSv5, newer versions append two more fields to both `SRT_CMD_HSREQ` and
+`SRT_CMD_HSRSP`, making the extension size `SRT_HS_E_SIZE` (5 fields) instead
+of `SRT_HS_E_SIZE_VER15` (3 fields, the size used up to v1.5 and still the
+minimum accepted size):
+
+- `SRT_HS_INSTANCE_HI`, `SRT_HS_INSTANCE_LO`: the 64-bit application instance
+ID, a random nonzero value generated once per application (process). It is used
+to identify socket groups: a group ID is unique only within one application,
+so a listener identifies the peer's group by both the group ID and the instance
+ID, which prevents connections from two different applications whose groups
+happen to have the same ID from being joined into one group. Older versions
+check only the minimum size of this extension and ignore these fields; when
+the fields are not present, the instance ID is considered 0 (unknown), which
+only matches other peers that don't send it.
 
 The flags (`SRT Flags` field) are the following bits, in order:
 
