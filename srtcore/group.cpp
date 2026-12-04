@@ -46,7 +46,8 @@ CUDTGroup::SocketData CUDTGroup::prepareSocketData(CUDTSocket* s)
         false,
         AGST_INACTIVE, // This field is Backup-only and maintained inside sending
         0, // weight
-        0  // pktSndDropTotal
+        0, // pktSndDropTotal
+        false // peer_bound
     };
     return sd;
 }
@@ -1108,6 +1109,26 @@ void CUDTGroup::syncWithSocket(const CUDT& core, const HandshakeSide side)
     // from the first socket (core.m_iTsbPdDelay_ms),
     // and set it on the current socket.
     set_latency_us(core.m_iTsbPdDelay_ms * int64_t(1000));
+}
+
+// [[using locked(m_GroupLock)]];
+bool CUDTGroup::hasLivePeerBoundMember_LOCKED(SRTSOCKET exclude) const
+{
+    for (cgli_t gi = m_Group.begin(); gi != m_Group.end(); ++gi)
+    {
+        if (gi->id == exclude || !gi->peer_bound)
+            continue;
+
+        if (gi->ps->core().isClosing())
+            continue;
+
+        const SRT_SOCKSTATUS st = gi->ps->getStatus();
+        if (st != SRTS_CONNECTING && st != SRTS_CONNECTED)
+            continue;
+
+        return true;
+    }
+    return false;
 }
 
 void CUDTGroup::close()
