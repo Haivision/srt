@@ -279,6 +279,7 @@ CUDTGroup::CUDTGroup(SRT_GROUP_TYPE gtype)
     : m_Global(CUDT::uglobal())
     , m_GroupID(SRT_INVALID_SOCK)
     , m_PeerGroupID(SRT_INVALID_SOCK)
+    , m_uPeerInstanceID(0)
     , m_zLongestDistance(0)
     , m_tdLongestDistance()
 #if USE_RECEIVER_UNIT_POOL
@@ -1731,6 +1732,7 @@ void CUDTGroup::close()
         // are unaware of being group members.
         m_Group.clear();
         m_PeerGroupID = SRT_INVALID_SOCK;
+        m_uPeerInstanceID = 0;
 
         set<int> epollid;
         {

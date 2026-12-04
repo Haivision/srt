@@ -59,6 +59,7 @@ modified by
 #include <vector>
 
 #include <cstring>
+#include <ctime>
 #include "utilities.h"
 #include "netinet_any.h"
 #include "api.h"
@@ -270,6 +271,44 @@ public:
 };
 }
 
+// Simple 64-bit mixer (splitmix64 finalizer)
+static uint64_t MixBits64(uint64_t z)
+{
+    // Constants composed so that C++03 doesn't need long long literals.
+    const uint64_t mul1 = (uint64_t(0xbf58476d) << 32) | uint64_t(0x1ce4e5b9);
+    const uint64_t mul2 = (uint64_t(0x94d049bb) << 32) | uint64_t(0x133111eb);
+    z = (z ^ (z >> 30)) * mul1;
+    z = (z ^ (z >> 27)) * mul2;
+    return z ^ (z >> 31);
+}
+
+uint64_t CUDTUnited::generateInstanceID()
+{
+    // The instance ID should be different for every application, also
+    // those running on the same machine or started at the same time.
+    // So mix the random generator with the clocks and the process ID.
+    const uint64_t rnd = (uint64_t(genRandomInt(0, INT32_MAX)) << 32)
+        ^ (uint64_t(genRandomInt(0, INT32_MAX)) << 1)
+        ^ uint64_t(genRandomInt(0, INT32_MAX));
+
+#ifdef _WIN32
+    const uint64_t pid = GetCurrentProcessId();
+#else
+    const uint64_t pid = getpid();
+#endif
+
+    uint64_t id = MixBits64(rnd);
+    id = MixBits64(id ^ uint64_t(steady_clock::now().time_since_epoch().count()));
+    id = MixBits64(id ^ uint64_t(time(NULL)));
+    id = MixBits64(id ^ pid);
+
+    // 0 is reserved for "unknown instance".
+    if (id == 0)
+        id = 1;
+
+    return id;
+}
+
 CUDTUnited::CUDTUnited()
     : m_Sockets()
     , m_GlobControlLock()
@@ -298,6 +337,7 @@ CUDTUnited::CUDTUnited()
     // Socket ID MUST start from a random value
     m_SocketIDGenerator      = genRandomInt(1, MAX_SOCKET_VAL);
     m_SocketIDGenerator_init = m_SocketIDGenerator;
+    m_uInstanceID            = generateInstanceID();
 
     // XXX An unlikely exception thrown from the below calls
     // might destroy the application before `main`. This shouldn't
@@ -624,6 +664,8 @@ int CUDTUnited::cleanupAtFork()
     setupCond(m_GCStopCond, "GCStop");
     m_iInstanceCount=0;
     m_bGCStatus = false;
+    // The child process is a different application instance.
+    m_uInstanceID = generateInstanceID();
     return 0;
 }
 
@@ -647,6 +689,14 @@ SRTSTATUS CUDTUnited::cleanup()
 }
 
 SRTSOCKET CUDTUnited::generateSocketID(bool for_group)
+{
+    // NOTE: m_GlobControlLock must be locked before m_IDLock.
+    // Shared lock is enough because the containers are only read.
+    SharedLock glock(m_GlobControlLock);
+    return generateSocketID_LOCKED(for_group);
+}
+
+SRTSOCKET CUDTUnited::generateSocketID_LOCKED(bool for_group)
 {
     ScopedLock guard(m_IDLock);
 
@@ -690,7 +740,7 @@ SRTSOCKET CUDTUnited::generateSocketID(bool for_group)
         int startval = sockval;
         for (;;) // Roll until an unused value is found
         {
-            m_GlobControlLock.lock();
+            // m_GlobControlLock is held by the caller.
             const bool exists =
 #if SRT_ENABLE_BONDING
                 for_group
@@ -698,7 +748,6 @@ SRTSOCKET CUDTUnited::generateSocketID(bool for_group)
                 :
 #endif
                 m_Sockets.count(SRTSOCKET(sockval));
-            m_GlobControlLock.unlock();
 
             if (exists)
             {
@@ -4604,7 +4653,7 @@ CUDT::APIError::APIError(int errorcode)
 // [[using locked(s_UDTUnited.m_GlobControlLock)]]
 CUDTGroup& CUDTUnited::newGroup(const int type)
 {
-    const SRTSOCKET id = generateSocketID(true);
+    const SRTSOCKET id = generateSocketID_LOCKED(true);
 
     // Now map the group
     return addGroup(id, SRT_GROUP_TYPE(type)).set_id(id);
