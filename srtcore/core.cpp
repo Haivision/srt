@@ -5021,6 +5021,21 @@ EConnectStatus CUDT::postConnect(const CPacket* pResponse, bool rendezvous, CUDT
 
     if (!have_group)
     {
+        // If the socket was a group member when the buffers were prepared,
+        // the receiver buffer was not created. If the group has been closed
+        // in the meantime, it has cut this socket off and set it closing,
+        // so the connection cannot be continued.
+        if (!m_pRcvBuffer)
+        {
+            LOGC(cnlog.Warn, log << CONID() << "postConnect: group membership lost during connection, rejecting");
+            m_RejectReason = SRT_REJ_CLOSE;
+            if (eout)
+            {
+                *eout = CUDTException(MJ_SETUP, MN_REJECTED, 0);
+            }
+            return CONN_REJECT;
+        }
+
         // This function will be called internally inside
         // synchronizeWithGroup(). This is just more complicated.
         updateAfterSrtHandshake();
