@@ -3380,6 +3380,30 @@ bool CUDT::interpretGroup(CUDTSocket* lsn, const int32_t groupdata[], size_t dat
             }
 
             SRTSOCKET peer = pg->peerid();
+            CUDTGroup::SocketData* member = m_parent->m_GroupMemberData;
+            if (!member)
+            {
+                // The socket has been removed from the group in the meantime.
+                LOGC(cnlog.Error, log << CONID() << "HS/RSP: socket no longer a member of group $" << pg->id());
+                m_RejectReason = SRT_REJ_CLOSE;
+                return false;
+            }
+
+            const bool other_peer = peer != grpid || pg->peerInstanceID() != m_uPeerInstanceID;
+            if (peer != SRT_INVALID_SOCK && other_peer && !pg->hasLivePeerBoundMember_LOCKED(m_SocketID))
+            {
+                // No alive member is connected to the old peer group, so this
+                // group is free to bind to the new one (the peer application
+                // might have been restarted or its mirror group recreated).
+                // Anything kept from the old peer group is no longer valid.
+                LOGC(cnlog.Note,
+                        log << CONID() << "HS/RSP: group $" << pg->id() << " has no alive member connected to peer $"
+                        << peer << " instance " << fmt(pg->peerInstanceID(), hex) << " - REBINDING to peer $" << grpid
+                        << " instance " << fmt(m_uPeerInstanceID, hex));
+                pg->resetPeerTimeBase_LOCKED();
+                peer = SRT_INVALID_SOCK;
+            }
+
             if (peer == SRT_INVALID_SOCK)
             {
                 // This is the first connection within this group, so this group
@@ -3425,6 +3449,8 @@ bool CUDT::interpretGroup(CUDTSocket* lsn, const int32_t groupdata[], size_t dat
                         log << CONID() << "HS/RSP: group $" << pg->id() << " ALREADY MAPPED to peer mirror $"
                         << pg->peerid());
             }
+
+            member->peer_bound = true;
         }
         m_parent->m_GroupOf->debugGroup();
     }
@@ -3505,6 +3531,28 @@ SRTSOCKET CUDT::makeMePeerOf(SRTSOCKET peergroup, SRT_GROUP_TYPE gtp, uint32_t l
     // Group IDs are unique only per application, so the peer's instance
     // ID (or 0 if the peer doesn't send it) must also match.
     CUDTGroup* gp = uglobal().findPeerGroup_LOCKED(peergroup, m_uPeerInstanceID); // [TSA] see initial note
+    if (gp && gp->closing())
+    {
+        // A closing group can't take new members. If it still has any, the
+        // peer group is connected to a group that is going away, so reject.
+        // If it's empty, the caller is likely reviving its group, so give it
+        // a fresh mirror group instead; the closing one must not be found again.
+        ScopedLock glock (*gp->exp_groupLock());
+        if (!gp->groupEmpty_LOCKED())
+        {
+            LOGC(gmlog.Error,
+                 log << CONID() << "HS: mirror group $" << gp->id() << " for peer $" << peergroup
+                     << " is being closed - rejecting");
+            return SRT_INVALID_SOCK;
+        }
+
+        HLOGC(gmlog.Debug,
+              log << CONID() << "makeMePeerOf: mirror group $" << gp->id() << " for peer $" << peergroup
+                  << " is closing and empty - creating a new one");
+        gp->set_peerid(SRT_INVALID_SOCK).set_peerInstanceID(0);
+        gp = NULL;
+    }
+
     bool was_empty = true;
     if (gp)
     {
@@ -3559,11 +3607,6 @@ SRTSOCKET CUDT::makeMePeerOf(SRTSOCKET peergroup, SRT_GROUP_TYPE gtp, uint32_t l
 
     {
         ScopedLock glock (*gp->exp_groupLock());
-        if (gp->closing())
-        {
-            HLOGC(gmlog.Debug, log << CONID() << "makeMePeerOf: group $" << gp->id() << " is being closed, can't process");
-        }
-
         if (was_empty)
         {
             gp->syncWithFirstSocket(s->core(), HSD_RESPONDER);
