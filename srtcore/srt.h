@@ -71,8 +71,33 @@ influence the ABI layouts:
 
 #ifdef _WIN32
 // Defines SOCKET, struct sockaddr and sockaddr_storage (via ws2def.h).
-// Must not be preceded by windows.h, which would pull in winsock.h.
+// <winsock2.h> includes <windows.h>. If your application needs <windows.h>
+// configured its own way, include it (or <winsock2.h>) before this header;
+// note that <windows.h> without WIN32_LEAN_AND_MEAN pulls in <winsock.h>,
+// which conflicts with <winsock2.h>. Otherwise WIN32_LEAN_AND_MEAN and
+// NOMINMAX are defined here just for this inclusion, so that <windows.h>
+// does not define min/max and macros with short names (such as those in
+// <dlgs.h>) that would pollute the code including this header. Their
+// defined/undefined state is restored afterwards.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#define SRT_PRIV_DEFINED_WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#define SRT_PRIV_DEFINED_NOMINMAX
+#endif
+
 #include <winsock2.h>
+
+#ifdef SRT_PRIV_DEFINED_WIN32_LEAN_AND_MEAN
+#undef WIN32_LEAN_AND_MEAN
+#undef SRT_PRIV_DEFINED_WIN32_LEAN_AND_MEAN
+#endif
+#ifdef SRT_PRIV_DEFINED_NOMINMAX
+#undef NOMINMAX
+#undef SRT_PRIV_DEFINED_NOMINMAX
+#endif
 #else
 #include <sys/types.h>
 #include <sys/socket.h>

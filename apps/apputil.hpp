@@ -37,7 +37,6 @@ namespace srt
 //#endif
 
 #include <winsock2.h>
-#include <windows.h>
 #include <ws2tcpip.h>
 // WIN32 API does not have sleep() and usleep(), Although MINGW does.
 #ifdef __MINGW32__

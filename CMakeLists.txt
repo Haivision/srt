@@ -91,6 +91,8 @@ set (FEATURE_REPORT "FEAT: ")
 if(WIN32)
 	message(STATUS "DETECTED SYSTEM: WINDOWS;  WIN32=1; PTW32_STATIC_LIB=1")
 	add_definitions(-DWIN32=1 -DPTW32_STATIC_LIB=1)
+	# Avoid min/max and other short macros from rarely used parts of <windows.h>
+	add_definitions(-DWIN32_LEAN_AND_MEAN -DNOMINMAX)
 elseif(DARWIN)
 	message(STATUS "DETECTED SYSTEM: DARWIN (no macro added)")
 elseif(BSD)

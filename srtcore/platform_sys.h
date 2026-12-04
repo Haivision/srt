@@ -38,6 +38,17 @@
    #include <stdint.h>
    #include <inttypes.h>
 
+   // Keep <windows.h> from defining min/max and pulling in rarely used
+   // headers (such as <dlgs.h>) with short macro names that clash with
+   // ordinary identifiers. Effective only if no Windows header was included
+   // earlier, so the build also defines them for all targets.
+   #ifndef WIN32_LEAN_AND_MEAN
+      #define WIN32_LEAN_AND_MEAN
+   #endif
+   #ifndef NOMINMAX
+      #define NOMINMAX
+   #endif
+
    #include <winsock2.h>
    #include <ws2tcpip.h>
    #include <ws2ipdef.h>
