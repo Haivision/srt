@@ -3447,7 +3447,7 @@ bool srt::CUDT::interpretGroup(const int32_t groupdata[], size_t data_size SRT_A
                 LOGC(cnlog.Note,
                         log << CONID() << "HS/RSP: group $" << pg->id() << " has no alive member connected to peer $"
                         << peer << " - REBINDING to peer $" << grpid);
-                pg->resetPeerState_LOCKED();
+                pg->resetPeerState_LOCKED(m_SocketID);
                 peer = SRT_INVALID_SOCK;
             }
 

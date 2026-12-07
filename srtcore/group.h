@@ -491,14 +491,11 @@ public:
     bool hasLivePeerBoundMember_LOCKED(SRTSOCKET exclude) const;
 
     /// Forget the state derived from the previous peer group, so that
-    /// the next connected member defines it anew.
+    /// the member @a keep, now being connected, defines it anew. Members
+    /// that are no longer alive are marked broken, so that nothing (time
+    /// base, sequences, buffered data) is taken over from them.
     SRT_ATTR_REQUIRES(m_GroupLock)
-    void resetPeerState_LOCKED()
-    {
-        m_tsStartTime        = time_point();
-        m_tsRcvPeerStartTime = time_point();
-        resetInitialRxSequence();
-    }
+    void resetPeerState_LOCKED(SRTSOCKET keep);
 
     int  getGroupData(SRT_SOCKGROUPDATA* pdata, size_t* psize);
     int  getGroupData_LOCKED(SRT_SOCKGROUPDATA* pdata, size_t* psize);

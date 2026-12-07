@@ -2150,3 +2150,89 @@ TEST(Bonding, ReconnectAfterPeerGroupRecreated)
     srt_close(grp);
     srt_close(lsn);
 }
+
+// Like ReconnectAfterPeerGroupRecreated, but the caller reconnects while the
+// broken member is still in the group (kept by the GC because it has unread
+// data). The new member must not inherit anything from that stale member,
+// as it was bound to the old peer group.
+TEST(Bonding, ReconnectAfterPeerGroupRecreatedStaleMember)
+{
+    using namespace std;
+    using namespace std::chrono;
+
+    srt::TestInit srtinit;
+
+    const int latency_ms = 1000;
+    const int tmo = 3000;
+
+    MAKE_UNIQUE_SOCK(lsn, "Listener", srt_create_socket());
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+    srt_setsockflag(lsn, SRTO_LATENCY, &latency_ms, sizeof latency_ms);
+    srt::sockaddr_any sa = srt::CreateAddr("127.0.0.1", 5579, AF_INET);
+    ASSERT_NE(srt_bind(lsn, sa.get(), sa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    MAKE_UNIQUE_SOCK(grp, "Group", srt_create_group(SRT_GTYPE_BROADCAST));
+    srt_setsockflag(grp, SRTO_LATENCY, &latency_ms, sizeof latency_ms);
+    srt_setsockflag(grp, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+
+    SRT_SOCKGROUPCONFIG cfg = srt_prepare_endpoint(NULL, sa.get(), sa.size());
+    ASSERT_NE(srt_connect_group(grp, &cfg, 1), SRT_ERROR) << srt_getlasterror_str();
+    const SRTSOCKET old_member = cfg.id;
+
+    srt::sockaddr_any adr;
+    SRTSOCKET acc1 = srt_accept(lsn, adr.get(), &adr.len);
+    ASSERT_NE(acc1, SRT_INVALID_SOCK);
+
+    // Left unread, so that the GC keeps the broken member in the group.
+    const char old_msg[] = "old";
+    ASSERT_NE(srt_sendmsg(acc1, old_msg, sizeof old_msg, -1, true), SRT_ERROR);
+
+    // Make the start time of the next peer group distinctly later.
+    this_thread::sleep_for(milliseconds(2000));
+
+    EXPECT_NE(srt_close(acc1), SRT_ERROR);
+
+    // Wait for the break without querying the group, so that the member
+    // keeps its last known status in the group.
+    SRT_SOCKSTATUS st = SRTS_CONNECTED;
+    for (int i = 0; i < 200 && st == SRTS_CONNECTED; ++i)
+    {
+        this_thread::sleep_for(milliseconds(5));
+        st = srt_getsockstate(old_member);
+    }
+    ASSERT_NE(st, SRTS_CONNECTED);
+    ASSERT_NE(st, SRTS_NONEXIST);
+
+    // The group is still open, so this call doesn't block until connected.
+    ASSERT_NE(srt_connect_group(grp, &cfg, 1), SRT_ERROR) << srt_getlasterror_str();
+    const SRTSOCKET new_member = cfg.id;
+    ASSERT_NE(new_member, SRT_INVALID_SOCK);
+
+    MAKE_UNIQUE_SOCK(acc2, "Accepted2", srt_accept(lsn, adr.get(), &adr.len));
+
+    st = srt_getsockstate(new_member);
+    for (int i = 0; i < 200 && st == SRTS_CONNECTING; ++i)
+    {
+        this_thread::sleep_for(milliseconds(5));
+        st = srt_getsockstate(new_member);
+    }
+    ASSERT_EQ(st, SRTS_CONNECTED);
+
+    const char msg[] = "back";
+    const auto send_time = steady_clock::now();
+    ASSERT_NE(srt_sendmsg(acc2, msg, sizeof msg, -1, true), SRT_ERROR);
+
+    char buf[1500] = "";
+    int r = 0;
+    while ((r = srt_recvmsg(grp, buf, sizeof buf)) != SRT_ERROR && strcmp(buf, old_msg) == 0)
+    {
+    }
+    ASSERT_NE(r, SRT_ERROR) << srt_getlasterror_str();
+    const auto delay_ms = duration_cast<milliseconds>(steady_clock::now() - send_time).count();
+    EXPECT_STREQ(buf, msg);
+
+    // With the time base of the old peer the packet would be delivered at once.
+    EXPECT_GE(delay_ms, latency_ms / 2);
+}
