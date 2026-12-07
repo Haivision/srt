@@ -268,6 +268,7 @@ class CUDTUnited
     friend class CRcvBuffer;
     friend class CCryptoControl;
     friend class TestMockCUDT;
+    friend struct TestGroupIdentity;
 
 public:
     CUDTUnited();
@@ -424,16 +425,23 @@ public:
 
     SRT_ATR_NODISCARD
     SRT_TSA_NEEDS_LOCKED(m_GlobControlLock)
-    CUDTGroup* findPeerGroup_LOCKED(SRTSOCKET peergroup)
+    CUDTGroup* findPeerGroup_LOCKED(SRTSOCKET peergroup, uint64_t peer_instance)
     {
+        // Group IDs are unique only within one application, hence a group
+        // is identified by its ID and the instance ID of the application.
+        // Instance ID 0 means a peer that doesn't send it (older version).
         for (groups_t::iterator i = m_Groups.begin(); i != m_Groups.end(); ++i)
         {
-            if (i->second->peerid() == peergroup)
+            if (i->second->peerid() == peergroup && i->second->peerInstanceID() == peer_instance)
                 return i->second;
         }
         return NULL;
     }
 #endif
+
+    /// Returns the ID of this application instance, sent to the peer in
+    /// the handshake to distinguish groups from different applications.
+    uint64_t instanceID() const { return m_uInstanceID; }
 
     CEPoll& epoll_ref() { return m_EPoll; }
 
@@ -483,7 +491,14 @@ private:
     /// @param group The socket id should be for socket group.
     /// @return The new socket ID.
     /// @throw CUDTException if after rolling over all possible ID values nothing can be returned
+    SRT_TSA_NEEDS_NONLOCKED(m_GlobControlLock)
     SRTSOCKET generateSocketID(bool group = false);
+
+    /// Same as generateSocketID(), but requires m_GlobControlLock to be
+    /// already locked (shared or exclusive) by the caller. Note that
+    /// m_GlobControlLock must be always locked before m_IDLock.
+    SRT_TSA_NEEDS_LOCKED_SHARED(m_GlobControlLock)
+    SRTSOCKET generateSocketID_LOCKED(bool group);
 
 public:
     typedef std::map<SRTSOCKET, CUDTSocket*> sockets_t; // stores all the socket structures
@@ -504,10 +519,14 @@ private:
     SRT_TSA_LOCK_ORDERS_BEFORE(CMultiplexer::m_SocketsLock)
     sync::SharedMutex m_GlobControlLock; // used to synchronize UDT API
 
+    SRT_TSA_LOCK_ORDERS_AFTER(m_GlobControlLock)
     sync::Mutex m_IDLock; // used to synchronize ID generation
 
     int32_t m_SocketIDGenerator;      // seed to generate a new unique socket ID
     int32_t m_SocketIDGenerator_init; // Keeps track of the very first one
+
+    uint64_t m_uInstanceID; // Random ID of this application instance (never 0)
+    static uint64_t generateInstanceID();
 
     SRT_TSA_GUARDED_BY(m_GlobControlLock)
     std::map<int64_t, std::set<SRTSOCKET> >

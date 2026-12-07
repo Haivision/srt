@@ -105,9 +105,17 @@ const int SRT_CMD_REJECT = 0, // REJECT is only a symbol for return type
 
 enum SrtDataStruct
 {
+    // NOTE: SRT_HS_E_SIZE_* labels define version-dependent sizes.
+    // - Obligatory fields, always present (also in HSv4):
     SRT_HS_VERSION = 0,
     SRT_HS_FLAGS,
     SRT_HS_LATENCY,
+    SRT_HS_E_SIZE_VER15, // Size up to v1.5; also the minimum size.
+
+    // - Since v1.6, HSv5 only. Older versions ignore these fields.
+    // 64-bit application instance ID, unique per CUDTUnited instance.
+    SRT_HS_INSTANCE_HI = SRT_HS_E_SIZE_VER15,
+    SRT_HS_INSTANCE_LO,
 
     // Keep it always last
     SRT_HS_E_SIZE

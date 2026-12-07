@@ -444,7 +444,7 @@ private:
             off += 4;
             if (off + size > len)
                 break;
-            if ((cmd == SRT_CMD_HSREQ || cmd == SRT_CMD_HSRSP) && size >= SRT_HS_E_SIZE * 4)
+            if ((cmd == SRT_CMD_HSREQ || cmd == SRT_CMD_HSRSP) && size >= SRT_HS_E_SIZE_VER15 * 4)
             {
                 uint32_t flags;
                 memcpy(&flags, buf + off + SRT_HS_FLAGS * 4, 4);

@@ -16,6 +16,7 @@
 #include "netinet_any.h"
 #include "socketconfig.h"
 #include "group.h"
+#include "api.h"
 #include "logger_fas.h"
 #include "hvu_threadname.h"
 #include "ofmt_iostream.h"
@@ -2337,4 +2338,301 @@ TEST(Bonding, BackupLastLinkReplaced)
 TEST(Bonding, BackupLastLinkReplacedEmptyGroup)
 {
     BackupLastLinkReplacedImpl(true, 5576, 5577);
+}
+
+namespace srt
+{
+// Access to CUDTUnited internals for the group identity tests.
+struct TestGroupIdentity
+{
+    static CUDTUnited& glob() { return CUDT::uglobal(); }
+
+    static CUDTGroup* group(SRTSOCKET id)
+    {
+        CUDTUnited& g = glob();
+        sync::SharedLock lk (g.m_GlobControlLock);
+        CUDTUnited::groups_t::iterator i = g.m_Groups.find(id);
+        return i == g.m_Groups.end() ? NULL : i->second;
+    }
+
+    static CUDTGroup* findPeer(SRTSOCKET peer, uint64_t instance)
+    {
+        CUDTUnited& g = glob();
+        sync::ExclusiveLock lk (g.m_GlobControlLock);
+        return g.findPeerGroup_LOCKED(peer, instance);
+    }
+
+    // Simulate the state after all socket IDs were used once.
+    static void forceRollover(SRTSOCKET next_after)
+    {
+        CUDTUnited& g = glob();
+        sync::ScopedLock lk (g.m_IDLock);
+        g.m_SocketIDGenerator = int32_t(next_after & ~SRTGROUP_MASK) + 1;
+        g.m_SocketIDGenerator_init = 0;
+    }
+
+    static void getGenerator(int32_t& w_gen, int32_t& w_init)
+    {
+        CUDTUnited& g = glob();
+        sync::ScopedLock lk (g.m_IDLock);
+        w_gen = g.m_SocketIDGenerator;
+        w_init = g.m_SocketIDGenerator_init;
+    }
+
+    static void setGenerator(int32_t gen, int32_t init)
+    {
+        CUDTUnited& g = glob();
+        sync::ScopedLock lk (g.m_IDLock);
+        g.m_SocketIDGenerator = gen;
+        g.m_SocketIDGenerator_init = init;
+    }
+};
+}
+
+// After the socket ID generator rolls over, IDs in use must be skipped,
+// and creating a group (done with m_GlobControlLock held) must not deadlock.
+TEST(Bonding, IdGeneratorRollover)
+{
+    using srt::TestGroupIdentity;
+    srt::TestInit srtinit;
+
+    int32_t saved_gen = 0, saved_init = 0;
+    TestGroupIdentity::getGenerator((saved_gen), (saved_init));
+
+    MAKE_UNIQUE_SOCK(sock1, "Sock1", srt_create_socket());
+    MAKE_UNIQUE_SOCK(group1, "Grp1", srt_create_group(SRT_GTYPE_BROADCAST));
+
+    TestGroupIdentity::forceRollover(sock1);
+    MAKE_UNIQUE_SOCK(sock2, "Sock2", srt_create_socket());
+    EXPECT_NE(sock2, SRT_INVALID_SOCK);
+    EXPECT_NE(sock2, sock1);
+
+    TestGroupIdentity::forceRollover(group1);
+    MAKE_UNIQUE_SOCK(group2, "Grp2", srt_create_group(SRT_GTYPE_BROADCAST));
+    EXPECT_NE(group2, SRT_INVALID_SOCK);
+    EXPECT_NE(group2, group1);
+    EXPECT_EQ(group2 & SRTGROUP_MASK, SRTGROUP_MASK);
+
+    // Restore the "not rolled over" state, but keep the current position
+    // so that IDs of the sockets just closed aren't reused.
+    int32_t cur_gen = 0, cur_init = 0;
+    TestGroupIdentity::getGenerator((cur_gen), (cur_init));
+    TestGroupIdentity::setGenerator(cur_gen, saved_init);
+}
+
+// Groups from different applications may have the same ID; the listener
+// must distinguish them by the peer's instance ID.
+TEST(Bonding, PeerGroupInstanceMatch)
+{
+    using srt::TestGroupIdentity;
+    using srt::CUDTGroup;
+    srt::TestInit srtinit;
+
+    EXPECT_NE(TestGroupIdentity::glob().instanceID(), uint64_t(0));
+
+    MAKE_UNIQUE_SOCK(group1, "Grp1", srt_create_group(SRT_GTYPE_BROADCAST));
+    MAKE_UNIQUE_SOCK(group2, "Grp2", srt_create_group(SRT_GTYPE_BROADCAST));
+
+    CUDTGroup* g1 = TestGroupIdentity::group(group1);
+    CUDTGroup* g2 = TestGroupIdentity::group(group2);
+    ASSERT_NE(g1, (CUDTGroup*)NULL);
+    ASSERT_NE(g2, (CUDTGroup*)NULL);
+
+    const SRTSOCKET peer = SRTSOCKET(0x12345 | SRTGROUP_MASK);
+    const uint64_t inst_a = 0x1122334455667788ULL, inst_b = 0x8877665544332211ULL;
+    g1->set_peerid(peer).set_peerInstanceID(inst_a);
+    g2->set_peerid(peer).set_peerInstanceID(inst_b);
+
+    EXPECT_EQ(TestGroupIdentity::findPeer(peer, inst_a), g1);
+    EXPECT_EQ(TestGroupIdentity::findPeer(peer, inst_b), g2);
+    // Unknown instance (older peer) doesn't match groups with a known instance
+    EXPECT_EQ(TestGroupIdentity::findPeer(peer, 0), (CUDTGroup*)NULL);
+
+    g2->set_peerInstanceID(0);
+    EXPECT_EQ(TestGroupIdentity::findPeer(peer, 0), g2);
+
+    g1->set_peerid(SRT_INVALID_SOCK).set_peerInstanceID(0);
+    g2->set_peerid(SRT_INVALID_SOCK);
+}
+
+// The instance ID is exchanged in the handshake and set on both groups.
+TEST(Bonding, PeerGroupInstanceExchange)
+{
+    using namespace srt;
+    using namespace hvu;
+
+    srt::TestInit srtinit;
+
+    MAKE_UNIQUE_SOCK(lsn, "Listener", srt_create_socket());
+    MAKE_UNIQUE_SOCK(grp, "GrpCaller", srt_create_group(SRT_GTYPE_BROADCAST));
+
+    int allow = 1;
+    ASSERT_NE(srt_setsockflag(lsn, SRTO_GROUPCONNECT, &allow, sizeof allow), SRT_ERROR);
+
+    sockaddr_any sa = srt::CreateAddr("127.0.0.1", 5555, AF_INET);
+    ASSERT_NE(srt_bind(lsn, sa.get(), sa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    std::vector<SRT_SOCKGROUPCONFIG> targets;
+    targets.push_back(PrepareEndpoint("127.0.0.1", 5555));
+    targets.push_back(PrepareEndpoint("127.0.0.1", 5555));
+
+    ASSERT_NE(srt_connect_group(grp, targets.data(), (int)targets.size()), SRT_INVALID_SOCK);
+
+    sockaddr_any revsa;
+    MAKE_UNIQUE_SOCK(gs, "GrpAccepted", srt_accept(lsn, revsa.get(), &revsa.len));
+    ASSERT_NE(gs, SRT_INVALID_SOCK);
+    ASSERT_EQ(gs & SRTGROUP_MASK, SRTGROUP_MASK);
+
+    CUDTGroup* caller = TestGroupIdentity::group(grp);
+    CUDTGroup* mirror = TestGroupIdentity::group(gs);
+    ASSERT_NE(caller, (CUDTGroup*)NULL);
+    ASSERT_NE(mirror, (CUDTGroup*)NULL);
+
+    // Both sides are in the same application here.
+    const uint64_t self = TestGroupIdentity::glob().instanceID();
+    EXPECT_EQ(caller->peerid(), gs);
+    EXPECT_EQ(caller->peerInstanceID(), self);
+    EXPECT_EQ(mirror->peerid(), grp);
+    EXPECT_EQ(mirror->peerInstanceID(), self);
+
+    // Both connections must be in the same mirror group.
+    SRT_SOCKGROUPDATA gdata[4];
+    size_t len = 4;
+    ReadyLinks(gs).timeout(2000).interval(100).wait(2);
+    ASSERT_NE(srt_group_data(gs, gdata, &len), SRT_ERROR);
+    EXPECT_EQ(len, size_t(2));
+}
+
+// A caller group bound to a peer group of the same ID, but from a different
+// application instance, must be rebound when no live member is bound to it.
+TEST(Bonding, PeerGroupInstanceRebind)
+{
+    using namespace std;
+    using namespace std::chrono;
+    using namespace srt;
+
+    TestInit srtinit;
+
+    MAKE_UNIQUE_SOCK(lsn, "Listener", srt_create_socket());
+    MAKE_UNIQUE_SOCK(grp, "GrpCaller", srt_create_group(SRT_GTYPE_BROADCAST));
+
+    int allow = 1;
+    ASSERT_NE(srt_setsockflag(lsn, SRTO_GROUPCONNECT, &allow, sizeof allow), SRT_ERROR);
+    sockaddr_any sa = srt::CreateAddr("127.0.0.1", 5579, AF_INET);
+    ASSERT_NE(srt_bind(lsn, sa.get(), sa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    SRT_SOCKGROUPCONFIG cfg = srt_prepare_endpoint(NULL, sa.get(), sa.size());
+    ASSERT_NE(srt_connect_group(grp, &cfg, 1), SRT_INVALID_SOCK) << srt_getlasterror_str();
+
+    sockaddr_any revsa;
+    MAKE_UNIQUE_SOCK(gs, "GrpAccepted", srt_accept(lsn, revsa.get(), &revsa.len));
+
+    CUDTGroup* caller = TestGroupIdentity::group(grp);
+    ASSERT_NE(caller, (CUDTGroup*)NULL);
+    const uint64_t self = TestGroupIdentity::glob().instanceID();
+    ASSERT_EQ(caller->peerid(), gs);
+    ASSERT_EQ(caller->peerInstanceID(), self);
+
+    // Remove the caller's links, keeping the mirror group alive.
+    SRT_SOCKGROUPDATA gd[4];
+    size_t nmembers = 4;
+    ASSERT_NE(srt_group_data(grp, gd, &nmembers), SRT_ERROR);
+    for (size_t i = 0; i < nmembers; ++i)
+        srt_close(gd[i].id);
+
+    for (int i = 0; i < 200 && nmembers > 0; ++i)
+    {
+        nmembers = 4;
+        srt_group_data(grp, gd, &nmembers);
+        if (nmembers > 0)
+            this_thread::sleep_for(milliseconds(50));
+    }
+    ASSERT_EQ(nmembers, 0u);
+
+    // Pretend the group was bound to a peer group of the same ID in another application.
+    const uint64_t other = self ^ 0x5A5A5A5A5A5A5A5AULL;
+    caller->set_peerInstanceID(other);
+
+    ASSERT_NE(srt_connect_group(grp, &cfg, 1), SRT_INVALID_SOCK) << srt_getlasterror_str();
+    EXPECT_EQ(caller->peerid(), gs);
+    EXPECT_EQ(caller->peerInstanceID(), self);
+}
+// The listener closes the accepted group (as it would happen when the listener
+// application is restarted), so the peer group of the caller's group is gone.
+// The caller's group, once all its links are gone, must be able to connect again
+// and be bound to the new mirror group on the listener side.
+TEST(Bonding, ReconnectAfterPeerGroupRecreated)
+{
+    using namespace std;
+    using namespace std::chrono;
+
+    srt::TestInit srtinit;
+
+    SRTSOCKET lsn = srt_create_socket();
+    ASSERT_NE(lsn, SRT_INVALID_SOCK);
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+    srt::sockaddr_any sa = srt::CreateAddr("127.0.0.1", 5578, AF_INET);
+    ASSERT_NE(srt_bind(lsn, sa.get(), sa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BROADCAST);
+    ASSERT_NE(grp, SRT_INVALID_SOCK);
+    const int tmo = 1000;
+    srt_setsockflag(grp, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+
+    // Send a few messages and check that at least the first one arrives.
+    auto transmit = [](SRTSOCKET from, SRTSOCKET to, const char* text) {
+        char buf[1500];
+        for (int i = 0; i < 5; ++i)
+        {
+            if (srt_sendmsg(from, text, int(strlen(text)) + 1, -1, true) == SRT_ERROR)
+                return string("send: ") + srt_getlasterror_str();
+        }
+        const int r = srt_recvmsg(to, buf, sizeof buf);
+        if (r == SRT_ERROR)
+            return string("recv: ") + srt_getlasterror_str();
+        return string(buf, strnlen(buf, r));
+    };
+
+    SRT_SOCKGROUPCONFIG cfg = srt_prepare_endpoint(NULL, sa.get(), sa.size());
+    ASSERT_NE(srt_connect_group(grp, &cfg, 1), SRT_ERROR) << srt_getlasterror_str();
+
+    srt::sockaddr_any adr;
+    SRTSOCKET acc1 = srt_accept(lsn, adr.get(), &adr.len);
+    ASSERT_NE(acc1, SRT_INVALID_SOCK);
+    srt_setsockflag(acc1, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+
+    EXPECT_EQ(transmit(grp, acc1, "first"), "first");
+
+    // Drop the mirror group on the listener side.
+    EXPECT_NE(srt_close(acc1), SRT_ERROR);
+
+    // Wait until the caller's group has no members.
+    size_t nmembers = 1;
+    for (int i = 0; i < 200 && nmembers > 0; ++i)
+    {
+        SRT_SOCKGROUPDATA gd[4];
+        nmembers = 4;
+        srt_group_data(grp, gd, &nmembers);
+        if (nmembers > 0)
+            this_thread::sleep_for(milliseconds(50));
+    }
+    ASSERT_EQ(nmembers, 0u) << "Broken link not removed from the caller group";
+
+    // The listener now creates a new mirror group with a different ID.
+    ASSERT_NE(srt_connect_group(grp, &cfg, 1), SRT_ERROR) << srt_getlasterror_str();
+
+    SRTSOCKET acc2 = srt_accept(lsn, adr.get(), &adr.len);
+    ASSERT_NE(acc2, SRT_INVALID_SOCK);
+    srt_setsockflag(acc2, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+
+    EXPECT_EQ(transmit(grp, acc2, "second"), "second");
+    EXPECT_EQ(transmit(acc2, grp, "back"), "back");
+
+    srt_close(acc2);
+    srt_close(grp);
+    srt_close(lsn);
 }

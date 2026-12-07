@@ -101,6 +101,10 @@ public:
         int            rcvSeqDistance;   //< distance to the latest received sequence in the group
 
         size_t         updateCounter; //< counter used to damper measurement pickup for longest sequence span
+
+        // Caller side only: the handshake response for this member was accepted
+        // as coming from the group's current peer group (m_PeerGroupID).
+        bool           peer_bound;
     };
 
     static SocketData prepareSocketData(CUDTSocket* s, SRT_GROUP_TYPE type);
@@ -552,6 +556,21 @@ public:
     void readyPackets(CUDT* core, int32_t ack);
 
     void syncWithFirstSocket(const CUDT& core, const HandshakeSide side);
+
+    /// Check if any member other than @a exclude has been bound to the
+    /// current peer group and is still alive (not broken or closing).
+    SRT_TSA_NEEDS_LOCKED(m_GroupLock)
+    bool hasLivePeerBoundMember_LOCKED(SRTSOCKET exclude) const;
+
+    /// Forget the time base derived from the previous peer group, so that
+    /// the next connected member defines it anew.
+    SRT_TSA_NEEDS_LOCKED(m_GroupLock)
+    void resetPeerTimeBase_LOCKED()
+    {
+        m_tsStartTime        = time_point();
+        m_tsRcvPeerStartTime = time_point();
+    }
+
     SRTSTATUS getGroupData(SRT_SOCKGROUPDATA* pdata, size_t* psize);
     SRTSTATUS getGroupData_LOCKED(SRT_SOCKGROUPDATA* pdata, size_t* psize);
 
@@ -583,6 +602,7 @@ private:
 
     SRTSOCKET m_GroupID;
     SRTSOCKET m_PeerGroupID;
+    uint64_t  m_uPeerInstanceID; // Instance ID of the peer application (0 if unknown)
     struct GroupContainer
     {
     private:
@@ -1118,6 +1138,7 @@ public:
     // Property accessors
     SRTU_PROPERTY_RW_CHAIN(CUDTGroup, SRTSOCKET, id, m_GroupID);
     SRTU_PROPERTY_RW_CHAIN(CUDTGroup, SRTSOCKET, peerid, m_PeerGroupID);
+    SRTU_PROPERTY_RW_CHAIN(CUDTGroup, uint64_t, peerInstanceID, m_uPeerInstanceID);
     SRTU_PROPERTY_RW_CHAIN(CUDTGroup, SRT_GROUP_TYPE, type, m_type);
     SRTU_PROPERTY_RW_CHAIN(CUDTGroup, int32_t, currentSchedSequence, m_iLastSchedSeqNo);
     SRTU_PROPERTY_RRW(std::set<int>&, epollset, m_sPollID);

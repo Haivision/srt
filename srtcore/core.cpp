@@ -437,6 +437,7 @@ void CUDT::construct()
     m_tsLastReqTime.store(steady_clock::time_point());
     m_SrtHsSide           = HSD_DRAW;
     m_uPeerSrtVersion     = 0;  // Not defined until connected.
+    m_uPeerInstanceID     = 0;
     m_iTsbPdDelay_ms      = 0;
     m_iPeerTsbPdDelay_ms  = 0;
     m_bPeerTsbPd          = false;
@@ -1234,14 +1235,14 @@ void CUDT::setListenState()
 
 size_t CUDT::fillSrtHandshake(uint32_t *aw_srtdata, size_t srtlen, int msgtype)
 {
-    if (srtlen < SRT_HS_E_SIZE)
+    if (srtlen < SRT_HS_E_SIZE_VER15)
     {
         LOGC(cnlog.Fatal,
-             log << CONID() << "IPE: fillSrtHandshake: buffer too small: " << srtlen << " (expected: " << SRT_HS_E_SIZE << ")");
+             log << CONID() << "IPE: fillSrtHandshake: buffer too small: " << srtlen << " (expected: " << SRT_HS_E_SIZE_VER15 << ")");
         return 0;
     }
 
-    srtlen = SRT_HS_E_SIZE; // We use only that much space.
+    srtlen = SRT_HS_E_SIZE_VER15; // Obligatory fields only; HSv5 extras are appended by createSrtHandshake.
 
     memset((aw_srtdata), 0, sizeof(uint32_t) * srtlen);
     /* Current version (1.x.x) SRT handshake */
@@ -1411,6 +1412,21 @@ size_t CUDT::fillSrtHandshake_HSRSP(uint32_t *aw_srtdata, size_t /* srtlen - unu
     return 3;
 }
 
+void CUDT::readPeerInstanceID(const uint32_t* srtdata, size_t srtlen)
+{
+    if (srtlen >= SRT_HS_E_SIZE)
+    {
+        m_uPeerInstanceID = (uint64_t(srtdata[SRT_HS_INSTANCE_HI]) << 32) | uint64_t(srtdata[SRT_HS_INSTANCE_LO]);
+    }
+    else
+    {
+        // Peer of an older version, instance unknown.
+        m_uPeerInstanceID = 0;
+    }
+
+    HLOGC(cnlog.Debug, log << CONID() << "HS: peer instance ID: " << fmt(m_uPeerInstanceID, hex));
+}
+
 size_t CUDT::prepareSrtHsMsg(int cmd, uint32_t *srtdata, size_t size)
 {
     size_t srtlen = fillSrtHandshake(srtdata, size, cmd);
@@ -1429,8 +1445,8 @@ CUDT::MsgHandled CUDT::sendSrtMsg(int cmd, const uint32_t *srtdata_in, size_t sr
     CPacket srtpkt;
     int32_t srtcmd = (int32_t)cmd;
 
-    SRT_STATIC_ASSERT(SRTDATA_MAXSIZE >= SRT_HS_E_SIZE, "SRT_CMD_MAXSZ is too small to hold all the data");
-    // This will be effectively larger than SRT_HS_E_SIZE, but it will be also used for incoming data.
+    SRT_STATIC_ASSERT(SRTDATA_MAXSIZE >= SRT_HS_E_SIZE_VER15, "SRT_CMD_MAXSZ is too small to hold all the data");
+    // This will be effectively larger than SRT_HS_E_SIZE_VER15, but it will be also used for incoming data.
     uint32_t srtdata[SRTDATA_MAXSIZE];
 
     size_t srtlen = 0;
@@ -1439,8 +1455,8 @@ CUDT::MsgHandled CUDT::sendSrtMsg(int cmd, const uint32_t *srtdata_in, size_t sr
     {
         // Respond with HSRSP carrying version 0, which means rejection.
         srtcmd = SRT_CMD_HSRSP;
-        memset(srtdata, 0, sizeof(uint32_t) * SRT_HS_E_SIZE);
-        srtlen = SRT_HS_E_SIZE;
+        memset(srtdata, 0, sizeof(uint32_t) * SRT_HS_E_SIZE_VER15);
+        srtlen = SRT_HS_E_SIZE_VER15;
     }
     else switch (cmd)
     {
@@ -1813,6 +1829,16 @@ bool CUDT::createSrtHandshake(
     // NOTE: so far, ra_size is controlPayloadSize() expressed in number of elements.
     // WILL BE CHANGED HERE.
     ra_size   = fillSrtHandshake((p + offset), total_ra_size - offset, srths_cmd);
+
+    // Append the application instance ID (HSv5 only). Older versions
+    // check only the minimum size of this block and ignore extra fields.
+    if (ra_size == SRT_HS_E_SIZE_VER15 && offset + SRT_HS_E_SIZE <= total_ra_size)
+    {
+        const uint64_t instance_id = uglobal().instanceID();
+        p[offset + SRT_HS_INSTANCE_HI] = uint32_t(instance_id >> 32);
+        p[offset + SRT_HS_INSTANCE_LO] = uint32_t(instance_id & 0xFFFFFFFF);
+        ra_size = SRT_HS_E_SIZE;
+    }
     *pcmdspec = HS_CMDSPEC_CMD::wrap(srths_cmd) | HS_CMDSPEC_SIZE::wrap((uint32_t) ra_size);
 
     HLOGC(cnlog.Debug,
@@ -2322,8 +2348,8 @@ int CUDT::processSrtMsg_HSREQ(const uint32_t *srtdata, size_t bytelen, uint32_t 
         return SRT_CMD_REJECT;
     }
 
-    SRT_STATIC_ASSERT(SRT_HS_E_SIZE == SRT_HS_LATENCY + 1, "Assuming latency is the last field");
-    if (bytelen < (SRT_HS_E_SIZE * sizeof(uint32_t)))
+    SRT_STATIC_ASSERT(SRT_HS_E_SIZE_VER15 == SRT_HS_LATENCY + 1, "Assuming latency is the last obligatory field");
+    if (bytelen < (SRT_HS_E_SIZE_VER15 * sizeof(uint32_t)))
     {
         // Handshake extension message includes VERSION, FLAGS and LATENCY
         // (3 x 32 bits). SRT v1.2.0 and earlier might supply shorter extension message,
@@ -2630,12 +2656,12 @@ bool CUDT::interpretSrtHandshake(CUDTSocket* lsn SRT_ATR_UNUSED, const CHandShak
                 hsreq_type_cmd = cmd;
                 // Set is the size as it should, then give it for interpretation for
                 // the proper function.
-                if (blocklen < SRT_HS_E_SIZE)
+                if (blocklen < SRT_HS_E_SIZE_VER15)
                 {
                     m_RejectReason = SRT_REJ_ROGUE;
                     LOGC(cnlog.Error,
                          log << CONID() << "HS-ext HSREQ found but invalid size: " << bytelen
-                             << " (expected: " << SRT_HS_E_SIZE << ")");
+                             << " (expected: " << SRT_HS_E_SIZE_VER15 << ")");
                     return false; // don't interpret
                 }
 
@@ -2648,6 +2674,7 @@ bool CUDT::interpretSrtHandshake(CUDTSocket* lsn SRT_ATR_UNUSED, const CHandShak
                          log << CONID() << FUNID() << ": process HSREQ returned unexpected value " << rescmd);
                     return false;
                 }
+                readPeerInstanceID(begin + 1, blocklen);
                 // updateAfterSrtHandshake -> moved to postConnect and processRendezvous
             }
             else if (cmd == SRT_CMD_HSRSP)
@@ -2655,12 +2682,12 @@ bool CUDT::interpretSrtHandshake(CUDTSocket* lsn SRT_ATR_UNUSED, const CHandShak
                 hsreq_type_cmd = cmd;
                 // Set is the size as it should, then give it for interpretation for
                 // the proper function.
-                if (blocklen < SRT_HS_E_SIZE)
+                if (blocklen < SRT_HS_E_SIZE_VER15)
                 {
                     m_RejectReason = SRT_REJ_ROGUE;
                     LOGC(cnlog.Error,
                          log << CONID() << "HS-ext HSRSP found but invalid size: " << bytelen
-                             << " (expected: " << SRT_HS_E_SIZE << ")");
+                             << " (expected: " << SRT_HS_E_SIZE_VER15 << ")");
 
                     return false; // don't interpret
                 }
@@ -2678,6 +2705,7 @@ bool CUDT::interpretSrtHandshake(CUDTSocket* lsn SRT_ATR_UNUSED, const CHandShak
                          log << CONID() << FUNID() << ": process HSRSP returned unexpected value " << rescmd);
                     return false;
                 }
+                readPeerInstanceID(begin + 1, blocklen);
                 // updateAfterSrtHandshake -> moved to postConnect and processRendezvous
             }
             else if (cmd == SRT_CMD_NONE)
@@ -3352,13 +3380,39 @@ bool CUDT::interpretGroup(CUDTSocket* lsn, const int32_t groupdata[], size_t dat
             }
 
             SRTSOCKET peer = pg->peerid();
+            CUDTGroup::SocketData* member = m_parent->m_GroupMemberData;
+            if (!member)
+            {
+                // The socket has been removed from the group in the meantime.
+                LOGC(cnlog.Error, log << CONID() << "HS/RSP: socket no longer a member of group $" << pg->id());
+                m_RejectReason = SRT_REJ_CLOSE;
+                return false;
+            }
+
+            const bool other_peer = peer != grpid || pg->peerInstanceID() != m_uPeerInstanceID;
+            if (peer != SRT_INVALID_SOCK && other_peer && !pg->hasLivePeerBoundMember_LOCKED(m_SocketID))
+            {
+                // No alive member is connected to the old peer group, so this
+                // group is free to bind to the new one (the peer application
+                // might have been restarted or its mirror group recreated).
+                // Anything kept from the old peer group is no longer valid.
+                LOGC(cnlog.Note,
+                        log << CONID() << "HS/RSP: group $" << pg->id() << " has no alive member connected to peer $"
+                        << peer << " instance " << fmt(pg->peerInstanceID(), hex) << " - REBINDING to peer $" << grpid
+                        << " instance " << fmt(m_uPeerInstanceID, hex));
+                pg->resetPeerTimeBase_LOCKED();
+                peer = SRT_INVALID_SOCK;
+            }
+
             if (peer == SRT_INVALID_SOCK)
             {
                 // This is the first connection within this group, so this group
                 // has just been informed about the peer membership. Accept it.
                 pg->set_peerid(grpid);
+                pg->set_peerInstanceID(m_uPeerInstanceID);
                 HLOGC(cnlog.Debug,
                         log << CONID() << "HS/RSP: group $" << pg->id() << " -> peer $" << pg->peerid()
+                        << " instance " << fmt(m_uPeerInstanceID, hex)
                         << ", copying characteristic data");
 
                 // The call to syncWithFirstSocket is copying
@@ -3379,12 +3433,24 @@ bool CUDT::interpretGroup(CUDTSocket* lsn, const int32_t groupdata[], size_t dat
                 m_RejectReason = SRT_REJ_GROUP;
                 return false;
             }
+            else if (pg->peerInstanceID() != m_uPeerInstanceID)
+            {
+                // Same peer group ID, but belonging to a different application.
+                LOGC(cnlog.Error,
+                        log << CONID() << "HS/RSP: group membership responded for peer $" << grpid
+                        << " from instance " << fmt(m_uPeerInstanceID, hex) << " but the current socket's group $"
+                        << pg->id() << " is bound to instance " << fmt(pg->peerInstanceID(), hex));
+                m_RejectReason = SRT_REJ_GROUP;
+                return false;
+            }
             else
             {
                 HLOGC(cnlog.Debug,
                         log << CONID() << "HS/RSP: group $" << pg->id() << " ALREADY MAPPED to peer mirror $"
                         << pg->peerid());
             }
+
+            member->peer_bound = true;
         }
         m_parent->m_GroupOf->debugGroup();
     }
@@ -3462,7 +3528,31 @@ SRTSOCKET CUDT::makeMePeerOf(SRTSOCKET peergroup, SRT_GROUP_TYPE gtp, uint32_t l
     // it right now so there's no need to lock s->m_ControlLock.
 
     // Check if there exists a group that this one is a peer of.
-    CUDTGroup* gp = uglobal().findPeerGroup_LOCKED(peergroup); // [TSA] see initial note
+    // Group IDs are unique only per application, so the peer's instance
+    // ID (or 0 if the peer doesn't send it) must also match.
+    CUDTGroup* gp = uglobal().findPeerGroup_LOCKED(peergroup, m_uPeerInstanceID); // [TSA] see initial note
+    if (gp && gp->closing())
+    {
+        // A closing group can't take new members. If it still has any, the
+        // peer group is connected to a group that is going away, so reject.
+        // If it's empty, the caller is likely reviving its group, so give it
+        // a fresh mirror group instead; the closing one must not be found again.
+        ScopedLock glock (*gp->exp_groupLock());
+        if (!gp->groupEmpty_LOCKED())
+        {
+            LOGC(gmlog.Error,
+                 log << CONID() << "HS: mirror group $" << gp->id() << " for peer $" << peergroup
+                     << " is being closed - rejecting");
+            return SRT_INVALID_SOCK;
+        }
+
+        HLOGC(gmlog.Debug,
+              log << CONID() << "makeMePeerOf: mirror group $" << gp->id() << " for peer $" << peergroup
+                  << " is closing and empty - creating a new one");
+        gp->set_peerid(SRT_INVALID_SOCK).set_peerInstanceID(0);
+        gp = NULL;
+    }
+
     bool was_empty = true;
     if (gp)
     {
@@ -3501,6 +3591,7 @@ SRTSOCKET CUDT::makeMePeerOf(SRTSOCKET peergroup, SRT_GROUP_TYPE gtp, uint32_t l
         }
 
         gp->set_peerid(peergroup);
+        gp->set_peerInstanceID(m_uPeerInstanceID);
         gp->deriveSettings(this);
 
         // This can only happen on a listener (it's only called on a site that is
@@ -3516,11 +3607,6 @@ SRTSOCKET CUDT::makeMePeerOf(SRTSOCKET peergroup, SRT_GROUP_TYPE gtp, uint32_t l
 
     {
         ScopedLock glock (*gp->exp_groupLock());
-        if (gp->closing())
-        {
-            HLOGC(gmlog.Debug, log << CONID() << "makeMePeerOf: group $" << gp->id() << " is being closed, can't process");
-        }
-
         if (was_empty)
         {
             gp->syncWithFirstSocket(s->core(), HSD_RESPONDER);
@@ -4935,6 +5021,21 @@ EConnectStatus CUDT::postConnect(const CPacket* pResponse, bool rendezvous, CUDT
 
     if (!have_group)
     {
+        // If the socket was a group member when the buffers were prepared,
+        // the receiver buffer was not created. If the group has been closed
+        // in the meantime, it has cut this socket off and set it closing,
+        // so the connection cannot be continued.
+        if (!m_pRcvBuffer)
+        {
+            LOGC(cnlog.Warn, log << CONID() << "postConnect: group membership lost during connection, rejecting");
+            m_RejectReason = SRT_REJ_CLOSE;
+            if (eout)
+            {
+                *eout = CUDTException(MJ_SETUP, MN_REJECTED, 0);
+            }
+            return CONN_REJECT;
+        }
+
         // This function will be called internally inside
         // synchronizeWithGroup(). This is just more complicated.
         updateAfterSrtHandshake();

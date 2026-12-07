@@ -908,6 +908,11 @@ private:
     SRT_ATR_NODISCARD size_t fillSrtHandshake_HSRSP(uint32_t* srtdata, size_t srtlen);
     SRT_ATR_NODISCARD size_t fillSrtHandshake(uint32_t* srtdata, size_t srtlen, int msgtype);
 
+    /// Reads the peer's application instance ID from the HSREQ/HSRSP block
+    /// data (without the CMDSPEC field), if present, otherwise sets it to 0.
+    void readPeerInstanceID(const uint32_t* srtdata, size_t srtlen);
+    uint64_t peerInstanceID() const { return m_uPeerInstanceID; }
+
     SRT_ATR_NODISCARD
     SRT_TSA_NEEDS_LOCKED(m_ConnectionLock)
     bool createSrtHandshake(int srths_cmd, int srtkm_cmd, const uint32_t* data, size_t datalen,
@@ -1418,6 +1423,7 @@ private: // Receiving related data
 
     uint32_t m_uPeerSrtVersion;
     uint32_t m_uPeerSrtFlags;
+    uint64_t m_uPeerInstanceID;                  // Peer's application instance ID (0 if not provided by the peer)
 
     bool m_bTsbPd;                               // Peer sends TimeStamp-Based Packet Delivery Packets
 

@@ -56,6 +56,7 @@ CUDTGroup::SocketData CUDTGroup::prepareSocketData(CUDTSocket* s, SRT_GROUP_TYPE
         0,  // pktSndDropTotal
         0, // rcvSeqDistance
         0, // updateCounter
+        false, // peer_bound
     };
     return sd;
 }
@@ -279,6 +280,7 @@ CUDTGroup::CUDTGroup(SRT_GROUP_TYPE gtype)
     : m_Global(CUDT::uglobal())
     , m_GroupID(SRT_INVALID_SOCK)
     , m_PeerGroupID(SRT_INVALID_SOCK)
+    , m_uPeerInstanceID(0)
     , m_zLongestDistance(0)
     , m_tdLongestDistance()
 #if USE_RECEIVER_UNIT_POOL
@@ -338,6 +340,12 @@ void CUDTGroup::createBuffers(const CUDT& core, const time_point& tsbpd_start_ti
 {
     // XXX NOT YET, but will be in use.
     m_pSndBuffer.reset();
+
+    // The buffer may be replaced on a group that was in use before, when it
+    // gets rebound to a new peer group, while the reader or TSBPD thread is
+    // still running; m_GroupLock is held by the caller, so the order is the
+    // same as in addDataUnit().
+    ScopedLock lk (m_RcvBufferLock);
 
     // This buffer is created without the source queue - so the units will be decommissioned
     // by checking the muxid recorded in the unit.
@@ -1227,6 +1235,23 @@ void CUDTGroup::syncWithFirstSocket(const CUDT& core, const HandshakeSide side)
     createBuffers(core, m_tsRcvPeerStartTime);
 }
 
+// [[using locked(m_GroupLock)]];
+bool CUDTGroup::hasLivePeerBoundMember_LOCKED(SRTSOCKET exclude) const
+{
+    for (cgli_t gi = m_Group.begin(); gi != m_Group.end(); ++gi)
+    {
+        if (gi->id == exclude || !gi->peer_bound)
+            continue;
+
+        const CUDT::SRTSocketState st = gi->ps->core().m_State;
+        if (st != CUDT::SSS_CONNECTING && st != CUDT::SSS_CONNECTED)
+            continue;
+
+        return true;
+    }
+    return false;
+}
+
 CRcvBuffer::InsertInfo CUDTGroup::addDataUnit(int32_t muxid, CUDTSocket* msock, CRcvBuffer::UnitHandle& u, CUDT::loss_seqs_t& w_losses, CUDT::loss_seqs_t& w_filter_loss_seqs, bool& w_have_loss)
 {
     // If this returns false, the adding has failed and
@@ -1731,6 +1756,7 @@ void CUDTGroup::close()
         // are unaware of being group members.
         m_Group.clear();
         m_PeerGroupID = SRT_INVALID_SOCK;
+        m_uPeerInstanceID = 0;
 
         set<int> epollid;
         {
