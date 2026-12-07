@@ -1138,6 +1138,12 @@ void CUDTGroup::resetPeerState_LOCKED(SRTSOCKET keep)
     m_tsRcvPeerStartTime = time_point();
     resetInitialRxSequence();
 
+    // Messages kept for the Backup group retransmission were scheduled
+    // for the previous peer group and with its time base.
+    m_SenderBuffer.clear();
+    m_iSndOldestMsgNo = SRT_MSGNO_NONE;
+    m_iSndAckedMsgNo  = SRT_MSGNO_NONE;
+
     for (gli_t gi = m_Group.begin(); gi != m_Group.end(); ++gi)
     {
         if (gi->id == keep || isMemberAlive(*gi))

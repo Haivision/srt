@@ -2077,7 +2077,7 @@ TEST(Bonding, IdGeneratorRollover)
 // application is restarted), so the peer group of the caller's group is gone.
 // The caller's group, once all its links are gone, must be able to connect again
 // and be bound to the new mirror group on the listener side.
-TEST(Bonding, ReconnectAfterPeerGroupRecreated)
+static void ReconnectAfterPeerGroupRecreatedImpl(SRT_GROUP_TYPE gtype, int port)
 {
     using namespace std;
     using namespace std::chrono;
@@ -2088,11 +2088,11 @@ TEST(Bonding, ReconnectAfterPeerGroupRecreated)
     ASSERT_NE(lsn, SRT_INVALID_SOCK);
     const int yes = 1;
     srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
-    srt::sockaddr_any sa = srt::CreateAddr("127.0.0.1", 5578, AF_INET);
+    srt::sockaddr_any sa = srt::CreateAddr("127.0.0.1", port, AF_INET);
     ASSERT_NE(srt_bind(lsn, sa.get(), sa.size()), SRT_ERROR);
     ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
 
-    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BROADCAST);
+    SRTSOCKET grp = srt_create_group(gtype);
     ASSERT_NE(grp, SRT_INVALID_SOCK);
     const int tmo = 1000;
     srt_setsockflag(grp, SRTO_RCVTIMEO, &tmo, sizeof tmo);
@@ -2151,6 +2151,17 @@ TEST(Bonding, ReconnectAfterPeerGroupRecreated)
     srt_close(lsn);
 }
 
+TEST(Bonding, ReconnectAfterPeerGroupRecreated)
+{
+    ReconnectAfterPeerGroupRecreatedImpl(SRT_GTYPE_BROADCAST, 5578);
+}
+
+// The Backup group keeps the unacknowledged messages in its own sender buffer.
+// Those scheduled for the old peer group must not be resent to the new one.
+TEST(Bonding, ReconnectAfterPeerGroupRecreatedBackup)
+{
+    ReconnectAfterPeerGroupRecreatedImpl(SRT_GTYPE_BACKUP, 5580);
+}
 // Like ReconnectAfterPeerGroupRecreated, but the caller reconnects while the
 // broken member is still in the group (kept by the GC because it has unread
 // data). The new member must not inherit anything from that stale member,

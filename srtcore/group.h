@@ -493,7 +493,8 @@ public:
     /// Forget the state derived from the previous peer group, so that
     /// the member @a keep, now being connected, defines it anew. Members
     /// that are no longer alive are marked broken, so that nothing (time
-    /// base, sequences, buffered data) is taken over from them.
+    /// base, sequences, buffered data) is taken over from them. Messages
+    /// kept for the Backup group retransmission are dropped.
     SRT_ATTR_REQUIRES(m_GroupLock)
     void resetPeerState_LOCKED(SRTSOCKET keep);
 
