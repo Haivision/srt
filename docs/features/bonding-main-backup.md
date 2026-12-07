@@ -149,7 +149,7 @@ transmission continues over the previous link, even if it has a lower weight. Th
 period also prevents too frequent activation and silencing of links, which would flood the
 newly activated links with the "backup packets" (packets since the last ACK that are
 always being sent at first upon activation of a previously IDLE link) too many times in
-a row, which may lead to its quick overloading and break.
+a row, which may lead to their quick overloading and break.
 
 Consequently:
 
