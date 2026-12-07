@@ -562,13 +562,17 @@ public:
     SRT_TSA_NEEDS_LOCKED(m_GroupLock)
     bool hasLivePeerBoundMember_LOCKED(SRTSOCKET exclude) const;
 
-    /// Forget the time base derived from the previous peer group, so that
-    /// the next connected member defines it anew.
+    /// Forget peer-specific state derived from the previous peer group,
+    /// including any retained Backup sender-buffer entries, so that the
+    /// next connected member defines it anew.
     SRT_TSA_NEEDS_LOCKED(m_GroupLock)
-    void resetPeerTimeBase_LOCKED()
+    void resetPeerState_LOCKED()
     {
         m_tsStartTime        = time_point();
         m_tsRcvPeerStartTime = time_point();
+        m_SenderBuffer.clear();
+        m_iSndOldestMsgNo    = SRT_MSGNO_NONE;
+        m_iSndAckedMsgNo     = SRT_MSGNO_NONE;
     }
 
     SRTSTATUS getGroupData(SRT_SOCKGROUPDATA* pdata, size_t* psize);
