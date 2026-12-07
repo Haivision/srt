@@ -2563,7 +2563,7 @@ TEST(Bonding, PeerGroupInstanceRebind)
 // application is restarted), so the peer group of the caller's group is gone.
 // The caller's group, once all its links are gone, must be able to connect again
 // and be bound to the new mirror group on the listener side.
-TEST(Bonding, ReconnectAfterPeerGroupRecreated)
+static void RunReconnectAfterPeerGroupRecreated(SRT_GROUP_TYPE gtype, int port)
 {
     using namespace std;
     using namespace std::chrono;
@@ -2574,11 +2574,11 @@ TEST(Bonding, ReconnectAfterPeerGroupRecreated)
     ASSERT_NE(lsn, SRT_INVALID_SOCK);
     const int yes = 1;
     srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
-    srt::sockaddr_any sa = srt::CreateAddr("127.0.0.1", 5578, AF_INET);
+    srt::sockaddr_any sa = srt::CreateAddr("127.0.0.1", port, AF_INET);
     ASSERT_NE(srt_bind(lsn, sa.get(), sa.size()), SRT_ERROR);
     ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
 
-    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BROADCAST);
+    SRTSOCKET grp = srt_create_group(gtype);
     ASSERT_NE(grp, SRT_INVALID_SOCK);
     const int tmo = 1000;
     srt_setsockflag(grp, SRTO_RCVTIMEO, &tmo, sizeof tmo);
@@ -2589,7 +2589,7 @@ TEST(Bonding, ReconnectAfterPeerGroupRecreated)
         for (int i = 0; i < 5; ++i)
         {
             if (srt_sendmsg(from, text, int(strlen(text)) + 1, -1, true) == SRT_ERROR)
-                return string("send: ") + srt_getlasterror_str();
+                return string("send[") + to_string(i) + "]: " + srt_getlasterror_str();
         }
         const int r = srt_recvmsg(to, buf, sizeof buf);
         if (r == SRT_ERROR)
@@ -2629,10 +2629,28 @@ TEST(Bonding, ReconnectAfterPeerGroupRecreated)
     ASSERT_NE(acc2, SRT_INVALID_SOCK);
     srt_setsockflag(acc2, SRTO_RCVTIMEO, &tmo, sizeof tmo);
 
-    EXPECT_EQ(transmit(grp, acc2, "second"), "second");
+    // The very first send after rebinding must succeed and deliver the new payload.
+    const char* second = "second";
+    ASSERT_NE(srt_sendmsg(grp, second, int(strlen(second)) + 1, -1, true), SRT_ERROR)
+        << "First send after rebind failed: " << srt_getlasterror_str();
+    char buf[1500] = {};
+    const int r = srt_recvmsg(acc2, buf, sizeof buf);
+    ASSERT_NE(r, SRT_ERROR) << "Recv after rebind failed: " << srt_getlasterror_str();
+    EXPECT_EQ(string(buf, strnlen(buf, r)), second);
+
     EXPECT_EQ(transmit(acc2, grp, "back"), "back");
 
     srt_close(acc2);
     srt_close(grp);
     srt_close(lsn);
+}
+
+TEST(Bonding, ReconnectAfterPeerGroupRecreated)
+{
+    RunReconnectAfterPeerGroupRecreated(SRT_GTYPE_BROADCAST, 5578);
+}
+
+TEST(Bonding, ReconnectAfterPeerGroupRecreatedBackup)
+{
+    RunReconnectAfterPeerGroupRecreated(SRT_GTYPE_BACKUP, 5579);
 }

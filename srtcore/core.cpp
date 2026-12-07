@@ -3400,7 +3400,7 @@ bool CUDT::interpretGroup(CUDTSocket* lsn, const int32_t groupdata[], size_t dat
                         log << CONID() << "HS/RSP: group $" << pg->id() << " has no alive member connected to peer $"
                         << peer << " instance " << fmt(pg->peerInstanceID(), hex) << " - REBINDING to peer $" << grpid
                         << " instance " << fmt(m_uPeerInstanceID, hex));
-                pg->resetPeerTimeBase_LOCKED();
+                pg->resetPeerState_LOCKED();
                 peer = SRT_INVALID_SOCK;
             }
 
