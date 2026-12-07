@@ -1383,6 +1383,79 @@ TEST(Bonding, BackupPriorityBegin)
     g_listen_socket = SRT_INVALID_SOCK;
 }
 
+// TEST IDEA (regression for #3476):
+// Two links of different weights are connected and idle. The first sending
+// activates the higher-weight link, which stays in the fresh-activated
+// state for the probing period. The lower-weight link must remain idle
+// during the next sendings, as a fresh-activated link with a higher weight
+// is enough to cover the lower-weight stand-by link.
+TEST(Bonding, BackupPriorityFreshCoversLower)
+{
+    using namespace std;
+    using namespace std::chrono;
+    using namespace srt;
+
+    TestInit srtinit;
+
+    MAKE_UNIQUE_SOCK(lsn, "listener", srt_create_socket());
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+
+    sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(4200);
+    ASSERT_EQ(inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr), 1);
+    ASSERT_NE(srt_bind(lsn, (sockaddr*)&sa, sizeof sa), -1);
+    ASSERT_NE(srt_listen(lsn, 5), -1);
+
+    MAKE_UNIQUE_SOCK(grp, "group", srt_create_group(SRT_GTYPE_BACKUP));
+
+    SRT_SOCKGROUPCONFIG cc[2];
+    cc[0] = srt_prepare_endpoint(NULL, (sockaddr*)&sa, sizeof sa);
+    cc[0].weight = 17;
+    cc[1] = srt_prepare_endpoint(NULL, (sockaddr*)&sa, sizeof sa);
+    cc[1].weight = 11;
+    ASSERT_NE(srt_connect_group(grp, cc, 2), SRT_ERROR);
+
+    sockaddr_any adr;
+    MAKE_UNIQUE_SOCK(acc, "accepted", srt_accept(lsn, adr.get(), &adr.len));
+
+    // Wait until both links are connected (and so idle).
+    SRT_SOCKGROUPDATA gdata[2];
+    bool both_up = false;
+    for (int i = 0; i < 100 && !both_up; ++i)
+    {
+        size_t psize = 2;
+        both_up = srt_group_data(grp, gdata, &psize) != SRT_ERROR && psize == 2
+            && gdata[0].sockstate == SRTS_CONNECTED && gdata[1].sockstate == SRTS_CONNECTED;
+        if (!both_up)
+            this_thread::sleep_for(milliseconds(10));
+    }
+    ASSERT_TRUE(both_up);
+
+    char payload[188];
+    memset(payload, 'A', sizeof payload);
+
+    // The default probing period is much longer than the time needed to
+    // send these packets, so the main link remains fresh-activated.
+    for (int m = 0; m < 3; ++m)
+    {
+        SRT_MSGCTRL mc = srt_msgctrl_default;
+        mc.grpdata = gdata;
+        mc.grpdata_size = 2;
+        ASSERT_EQ(srt_sendmsg2(grp, payload, sizeof payload, (&mc)), int(sizeof payload));
+        ASSERT_EQ(mc.grpdata_size, 2u);
+
+        for (size_t i = 0; i < mc.grpdata_size; ++i)
+        {
+            const SRT_MEMBERSTATUS expected = gdata[i].weight == 17 ? SRT_GST_RUNNING : SRT_GST_IDLE;
+            EXPECT_EQ(gdata[i].memberstate, expected) << "msg " << m << " weight=" << gdata[i].weight
+                << " state=" << CUDTGroup::GStateStr(gdata[i].memberstate);
+        }
+    }
+}
+
 
 // TEST IDEA:
 // In this test there is created a working listener socket to

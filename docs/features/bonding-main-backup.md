@@ -110,11 +110,15 @@ For example, an unstable member with a higher weight is ordered before a stable 
 Activation is needed if one of the following is true:
 
 1. There are no **SRT_GST_RUNNING**: **Stable** or **SRT_GST_RUNNING**: **Fresh-Activated** members.
-2. The weight of one of the idle members is higher than the maximum weight of **SRT_GST_RUNNING** links.
+   In this case only one idle member (the first in the [member ordering priority](#send-member-ordering))
+   is activated per sending call.
+2. The weight of one of the idle members is higher than the maximum weight of the
+   **SRT_GST_RUNNING**: **Stable** and **SRT_GST_RUNNING**: **Fresh-Activated** members.
+   In this case only the idle member with the highest weight is activated.
 
 An idle link to be activated is taken from the top of the list of idle links, sorted according to [member ordering priority](#send-member-ordering).
 
-A member remains in the  **SRT_GST_RUNNING**: **Fresh-Activated** state while `CurrentTime - tsFreshActivation > ProbingPeriod`, i.e. for the whole probing period:
+A member remains in the  **SRT_GST_RUNNING**: **Fresh-Activated** state while `CurrentTime - tsFreshActivation <= ProbingPeriod`, i.e. for the whole probing period:
 
  `ProbingPeriod = ILST + 50ms`
 
@@ -122,6 +126,70 @@ Here **Initial Link Stability Timeout** `ILST = max(LSTmin; SRTO_PEERLATENCY)`,
 
 - `LSTmin = 60ms` ;
 - `SRTO_PEERLATENCY` is the corresponding socket option value on a connected socket.
+
+#### Rules and motivation
+
+The weight defines the preference of a link within the group. A running link with the
+highest weight is considered "not enough" (so that other links have to be activated as well)
+only if:
+
+- it is suspected to be broken, that is, it is **Unstable** or **Unstable-Wary**
+  (e.g. its stability timeout has been exceeded); or
+- a link with a higher weight is available and idle: it is then activated immediately,
+  as it is preferred.
+
+This is why the activation decision counts both **Stable** and **Fresh-Activated** members,
+while **Unstable** and **Unstable-Wary** members are not counted.
+
+The **Fresh-Activated** state does not mean that the link is "suspected". Its purpose is
+to protect an already running transmission: a newly activated link cannot be trusted yet,
+so the members that have been transmitting so far must not be silenced until the probing
+period of the new link has passed. If the new link turns unstable very quickly, the
+transmission continues over the previous link, even if it has a lower weight. The probing
+period also prevents too frequent activation and silencing of links, which would flood the
+newly activated links with the packets kept in the group sender buffer and could break them.
+
+Consequently:
+
+- When a link with a higher weight than the running links connects, it is activated
+  immediately. The previously running links stay active until it becomes **Stable**
+  and are silenced afterwards (see [Silencing an Active Member](#silencing-an-active-member)).
+- When a link with a lower weight connects while a **Stable** or **Fresh-Activated**
+  link with a higher weight is running, it stays idle.
+- A **Fresh-Activated** link with the highest weight is enough to keep lower-weight
+  idle links idle. This also applies when it is the only running link (for example
+  at the start of the transmission); in that situation there is no fallback anyway,
+  so activating lower-weight links would not protect anything.
+- A **Fresh-Activated** link is never selected as the link to remain active when
+  silencing, because it has not yet proven stable. Only **Stable** links can make
+  other links redundant.
+
+#### Corner cases
+
+**Transmission start with several connected links.** For example, links with weights 17 and 11
+are both idle when the first packet is sent. There are no **Stable** or **Fresh-Activated**
+links, so one link is activated: the one with weight 17. On the next sending call the link
+with weight 17 is **Fresh-Activated**, which covers weight 11, so the link with weight 11
+stays idle.
+
+**A link with a higher weight connects while a lower-weight link is transmitting.** For example,
+weight 11 is **Stable**, and weight 17 connects. Weight 17 is activated as **Fresh-Activated**.
+Weight 11 remains active until weight 17 becomes **Stable**, and then weight 11 is silenced.
+
+**Several links connect at the same time.** For example, weight 11 is **Stable**, and links with
+weights 13 and 17 both finish connecting before the same sending call. Only weight 17 is
+activated (only one idle link is activated per sending call when the reason is a higher
+weight). On the next sending call weight 17 is **Fresh-Activated**, which covers weight 13,
+so weight 13 stays idle. Weight 11 is silenced once weight 17 becomes **Stable**.
+
+**A higher-weight link becomes unstable.** For example, weight 13 is **Stable** and weight 11 is
+idle. When weight 13 becomes **Unstable**, there are no **Stable** or **Fresh-Activated**
+links left, so weight 11 is activated. When weight 11 becomes **Stable**, it is selected
+for silencing decisions, but weight 13 is not silenced while it is **Unstable** or
+**Unstable-Wary** because it has a higher weight. When weight 13 becomes **Stable** again,
+it is preferred and weight 11 is silenced. Note that if weight 13 is **Unstable** while an
+idle link with a weight between 11 and 13 exists, that idle link is activated, because the
+**Unstable** link with weight 13 is not counted.
 
 ### Qualifying a Member as Unstable
 
