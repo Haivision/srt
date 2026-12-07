@@ -147,7 +147,9 @@ so the members that have been transmitting so far must not be silenced until the
 period of the new link has passed. If the new link turns unstable very quickly, the
 transmission continues over the previous link, even if it has a lower weight. The probing
 period also prevents too frequent activation and silencing of links, which would flood the
-newly activated links with the packets kept in the group sender buffer and could break them.
+newly activated links with the "backup packets" (packets since the last ACK that are
+always being sent at first upon activation of a previously IDLE link) too many times in
+a row, which may lead to its quick overloading and break.
 
 Consequently:
 
