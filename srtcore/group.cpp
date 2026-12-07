@@ -3266,11 +3266,11 @@ size_t CUDTGroup::sendBackup_TryActivateStandbyIfNeeded(
         );
         to_activate = MAX_EMERGENCY_ACTIVATE;
     }
-    else if (ms.best_running.weight < ms.best_idle.weight)
+    else if (ms.best_covering.weight < ms.best_idle.weight)
     {
         LOGC(gslog.Warn,
             log << "grp/sendBackup: trying to activate a stand-by link (" << num_standby << " available). "
-                << "Reason: max active weight " << ms.best_running.weight
+                << "Reason: max active weight " << ms.best_covering.weight
                 << ", max stand by weight " << ms.best_idle.weight
         );
         // to_activate stays with -1
@@ -3279,7 +3279,7 @@ size_t CUDTGroup::sendBackup_TryActivateStandbyIfNeeded(
     {
         HLOGC(gslog.Debug,
             log << "grp/sendBackup: no need to activate (" << num_standby << " available). "
-            << "Max active weight " << ms.best_running.weight
+            << "Max active weight " << ms.best_covering.weight
             << ", max stand by weight " << ms.best_idle.weight
         );
         return 0;
@@ -4525,6 +4525,14 @@ CUDTGroup::MemberSummary CUDTGroup::getMemberSummary()
             if (gi->act_state == AGST_STABLE)
             {
                 out.best_running.update(gi->weight, gi->id);
+            }
+
+            // A FRESH link has not yet proven stable, so it can't be the one
+            // kept when silencing, but it is not "suspected broken" either, so
+            // it is enough to prevent activation of lower-weight stand-by links.
+            if (gi->act_state == AGST_STABLE || gi->act_state == AGST_FRESH)
+            {
+                out.best_covering.update(gi->weight, gi->id);
             }
             break;
 
