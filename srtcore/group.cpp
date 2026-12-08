@@ -4189,7 +4189,13 @@ int CUDTGroup::sendBackupRexmit(CUDT& core, SRT_MSGCTRL& w_mc)
         LOGC(gslog.Warn,
             log << "sendBackupRexmit: All packets were skipped. Nothing to send %" << core.schedSeqNo() << ", trying to send from seqno %" << curseq
             << " - DENIED; skip " << skip_initial << " packets");
-        return 0; // can't return any other state, nothing was sent
+
+        // All packets in the buffer, including the one just added, have been
+        // already sent over this link, so report the last one as sent.
+        // Returning 0 here would be reported to the application as the result
+        // of the sending function.
+        w_mc = m_SenderBuffer.back().mc;
+        return (int)m_SenderBuffer.back().size;
     }
 
     senderBuffer_t::iterator i = m_SenderBuffer.begin() + skip_initial;
