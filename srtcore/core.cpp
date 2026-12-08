@@ -12850,15 +12850,17 @@ int CUDT::processConnectRequest(const sockaddr_any& addr, CPacket& packet)
             // and recorded. We just need to craft a response.
             HLOGC(cnlog.Debug,
                   log << CONID() << "processConnectRequest: sending REPEATED handshake response from @"
-                      << acpu->id());
+                      << acpu->id() << "reqtype=" << RequestTypeStr(hs.m_iReqType));
+
 
             if (!acpu->resendConclusionResponse(use_source_addr, (hs)))
             {
-                HLOGC(cnlog.Debug,
-                      log << CONID() << "processConnectRequest: rejecting due to problems in crafting the response.");
                 result        = -1; // enforce fallthrough for the below condition!
                 const int reason = acpu->m_RejectReason.load();
                 hs.m_iReqType = URQFailure(reason == SRT_REJ_UNKNOWN ? int(SRT_REJ_IPE) : reason);
+                HLOGC(cnlog.Debug,
+                      log << CONID() << "processConnectRequest: rejecting due to problems in crafting the response; reqtype="
+                          << RequestTypeStr(hs.m_iReqType));
             }
         }
 
