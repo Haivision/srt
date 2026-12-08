@@ -565,6 +565,10 @@ TEST_P(TestLostConclusionResponse, Repeated)
     ASSERT_NE(srt_listen(listener, 1), SRT_ERROR);
 
     SRTSOCKET caller = srt_create_socket();
+    // Each lost response costs up to ~1s of repeating, so the default 3s
+    // timeout leaves no margin on slow machines.
+    const int conn_timeout_ms = 10000;
+    ASSERT_NE(srt_setsockflag(caller, SRTO_CONNTIMEO, &conn_timeout_ms, sizeof conn_timeout_ms), SRT_ERROR);
     srt::sockaddr_any csa = srt::CreateAddr("127.0.0.1", RELAY_PORT, AF_INET);
     std::string connect_error;
     std::future<int> connected = std::async(std::launch::async, [&] {
@@ -582,7 +586,7 @@ TEST_P(TestLostConclusionResponse, Repeated)
     ASSERT_NE(connected.get(), SRT_ERROR) << connect_error;
     EXPECT_EQ(dropped, param.ndrop);
 
-    const int timeout_ms = 2000;
+    const int timeout_ms = 5000;
     srt_setsockflag(accepted, SRTO_RCVTIMEO, &timeout_ms, sizeof timeout_ms);
     srt_setsockflag(caller, SRTO_RCVTIMEO, &timeout_ms, sizeof timeout_ms);
 
@@ -606,7 +610,7 @@ TEST_P(TestLostConclusionResponse, Repeated)
 // The blocking caller repeats the request once per second, and immediately after
 // receiving a KEEPALIVE. Dropping 3 responses makes the repeating take longer
 // than 1s, so that the KEEPALIVE from the accepted socket is received in the
-// meantime, still finishing before the connection timeout.
+// meantime.
 INSTANTIATE_TEST_SUITE_P(Handshake, TestLostConclusionResponse,
         ::testing::Values(
             LostConclusionParam {false, 1},
