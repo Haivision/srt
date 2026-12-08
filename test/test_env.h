@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <atomic>
 #include <thread>
+#include <functional>
 #include "gtest/gtest.h"
 
 #include "platform_sys.h"
@@ -195,6 +196,8 @@ struct sockaddr_any CreateAddr(const std::string& name, unsigned short port, int
 // 5. Call breaker.finish() at the end of the test to stop the thread and
 //    close the sockets. Do it before the SRT sockets are destroyed if the
 //    test must not generate extra traffic.
+// 6. Optionally set breaker.filter before start() to inspect, modify or drop
+//    individual datagrams (return false to drop).
 //
 // It relays one caller only (the latest sender to the relay port wins).
 class LinkBreaker
@@ -223,6 +226,11 @@ class LinkBreaker
 public:
     std::atomic<bool> drop;  // set to true to discard all traffic
     std::atomic<bool> stop;  // set by finish()
+
+    // Called in the relay thread for every datagram passed in either direction
+    // (to_caller == true for those sent by the listener side). It may modify
+    // the datagram in place. Return false to drop it.
+    std::function<bool(char* data, int size, bool to_caller)> filter;
 
     LinkBreaker(int relay_port, int target_port)
         : m_front(0), m_back(0), m_relay_port(relay_port), m_target_port(target_port), drop(false), stop(false)

@@ -753,6 +753,14 @@ private:
     /// Write back to the hs structure the data after they have been
     /// negotiated by acceptAndRespond.
     void rewriteHandshakeData(const sockaddr_any& peer, CHandShake& w_hs);
+
+    /// Send again the CONCLUSION response to the caller that has repeated its
+    /// CONCLUSION request because the response sent by acceptAndRespond() was lost.
+    /// The handshake from the request is used as a base, but all fields that
+    /// describe this socket, including its ID, are rewritten.
+    /// @param w_pkt [in/out] The packet with the request (in), used to send the response (out).
+    /// @param w_hs [in/out] The handshake from the repeated request (in), the response sent (out).
+    bool resendConclusionResponse(CPacket& w_pkt, CHandShake& w_hs);
     bool runAcceptHook(CUDT* acore, const sockaddr* peer, const CHandShake& hs, const CPacket& hspkt);
 
     /// Close the opened UDT entity.

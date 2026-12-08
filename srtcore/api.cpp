@@ -2942,6 +2942,31 @@ srt::CUDTSocket* srt::CUDTUnited::locatePeer(const sockaddr_any& peer, const SRT
     return NULL;
 }
 
+srt::CUDTSocket* srt::CUDTUnited::locateAcquirePeer(const sockaddr_any& peer, const SRTSOCKET id, int32_t isn)
+{
+    SharedLock cg(m_GlobControlLock);
+
+    map<int64_t, set<SRTSOCKET> >::iterator i = m_PeerRec.find(CUDTSocket::getPeerSpec(id, isn));
+    if (i == m_PeerRec.end())
+        return NULL;
+
+    for (set<SRTSOCKET>::iterator j = i->second.begin(); j != i->second.end(); ++j)
+    {
+        sockets_t::iterator k = m_Sockets.find(*j);
+        // this socket might have been closed and moved m_ClosedSockets
+        if (k == m_Sockets.end())
+            continue;
+
+        if (k->second->m_PeerAddr == peer)
+        {
+            k->second->apiAcquire();
+            return k->second;
+        }
+    }
+
+    return NULL;
+}
+
 void srt::CUDTUnited::checkBrokenSockets()
 {
     ExclusiveLock cg(m_GlobControlLock);
