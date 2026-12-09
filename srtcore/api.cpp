@@ -575,6 +575,14 @@ int srt::CUDTUnited::cleanup()
 
 SRTSOCKET srt::CUDTUnited::generateSocketID(bool for_group)
 {
+    // NOTE: m_GlobControlLock must be locked before m_IDLock.
+    // Shared lock is enough because the containers are only read.
+    SharedLock glock(m_GlobControlLock);
+    return generateSocketID_LOCKED(for_group);
+}
+
+SRTSOCKET srt::CUDTUnited::generateSocketID_LOCKED(bool for_group)
+{
     ScopedLock guard(m_IDLock);
 
     int sockval = m_SocketIDGenerator - 1;
@@ -617,7 +625,7 @@ SRTSOCKET srt::CUDTUnited::generateSocketID(bool for_group)
         int startval = sockval;
         for (;;) // Roll until an unused value is found
         {
-            enterCS(m_GlobControlLock);
+            // m_GlobControlLock is held by the caller.
             const bool exists =
 #if ENABLE_BONDING
                 for_group
@@ -625,7 +633,6 @@ SRTSOCKET srt::CUDTUnited::generateSocketID(bool for_group)
                 :
 #endif
                 m_Sockets.count(sockval);
-            leaveCS(m_GlobControlLock);
 
             if (exists)
             {
@@ -3854,7 +3861,7 @@ srt::CUDT::APIError::APIError(CodeMajor mj, CodeMinor mn, int syserr)
 // [[using locked(s_UDTUnited.m_GlobControlLock)]]
 srt::CUDTGroup& srt::CUDT::newGroup(const int type)
 {
-    const SRTSOCKET id = uglobal().generateSocketID(true);
+    const SRTSOCKET id = uglobal().generateSocketID_LOCKED(true);
 
     // Now map the group
     return uglobal().addGroup(id, SRT_GROUP_TYPE(type)).set_id(id);

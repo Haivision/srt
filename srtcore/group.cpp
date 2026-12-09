@@ -46,7 +46,8 @@ CUDTGroup::SocketData CUDTGroup::prepareSocketData(CUDTSocket* s)
         false,
         AGST_INACTIVE, // This field is Backup-only and maintained inside sending
         0, // weight
-        0  // pktSndDropTotal
+        0, // pktSndDropTotal
+        false // peer_bound
     };
     return sd;
 }
@@ -1108,6 +1109,57 @@ void CUDTGroup::syncWithSocket(const CUDT& core, const HandshakeSide side)
     // from the first socket (core.m_iTsbPdDelay_ms),
     // and set it on the current socket.
     set_latency_us(core.m_iTsbPdDelay_ms * int64_t(1000));
+}
+
+static bool isMemberAlive(const CUDTGroup::SocketData& d)
+{
+    if (d.ps->core().isClosing())
+        return false;
+
+    const SRT_SOCKSTATUS st = d.ps->getStatus();
+    return st == SRTS_CONNECTING || st == SRTS_CONNECTED;
+}
+
+// [[using locked(m_GroupLock)]];
+bool CUDTGroup::hasLivePeerBoundMember_LOCKED(SRTSOCKET exclude) const
+{
+    for (cgli_t gi = m_Group.begin(); gi != m_Group.end(); ++gi)
+    {
+        if (gi->id != exclude && gi->peer_bound && isMemberAlive(*gi))
+            return true;
+    }
+    return false;
+}
+
+// [[using locked(m_GroupLock)]];
+void CUDTGroup::resetPeerState_LOCKED(SRTSOCKET keep)
+{
+    m_tsStartTime        = time_point();
+    m_tsRcvPeerStartTime = time_point();
+    resetInitialRxSequence();
+
+    // Messages kept for the Backup group retransmission were scheduled
+    // for the previous peer group and with its time base.
+    m_SenderBuffer.clear();
+    m_iSndOldestMsgNo = SRT_MSGNO_NONE;
+    m_iSndAckedMsgNo  = SRT_MSGNO_NONE;
+
+    for (gli_t gi = m_Group.begin(); gi != m_Group.end(); ++gi)
+    {
+        if (gi->id == keep || isMemberAlive(*gi))
+            continue;
+
+        // The GC may keep a dead member in the group for a while, possibly
+        // with its last status still CONNECTED.
+        gi->peer_bound = false;
+        gi->laststatus = SRTS_BROKEN;
+        gi->sndstate   = SRT_GST_BROKEN;
+        gi->rcvstate   = SRT_GST_BROKEN;
+    }
+
+    // No alive link remains, so the member being connected must be
+    // synchronized with the group as the first one.
+    m_bConnected = false;
 }
 
 void CUDTGroup::close()

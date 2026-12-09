@@ -3429,6 +3429,28 @@ bool srt::CUDT::interpretGroup(const int32_t groupdata[], size_t data_size SRT_A
             }
 
             SRTSOCKET peer = pg->peerid();
+            CUDTGroup::SocketData* member = m_parent->m_GroupMemberData;
+            if (!member)
+            {
+                // The socket has been removed from the group in the meantime.
+                LOGC(cnlog.Error, log << CONID() << "HS/RSP: socket no longer a member of group $" << pg->id());
+                m_RejectReason = SRT_REJ_CLOSE;
+                return false;
+            }
+
+            if (peer != SRT_INVALID_SOCK && peer != grpid && !pg->hasLivePeerBoundMember_LOCKED(m_SocketID))
+            {
+                // No alive member is connected to the old peer group, so this
+                // group is free to bind to the new one (the peer application
+                // might have been restarted or its mirror group recreated).
+                // Anything kept from the old peer group is no longer valid.
+                LOGC(cnlog.Note,
+                        log << CONID() << "HS/RSP: group $" << pg->id() << " has no alive member connected to peer $"
+                        << peer << " - REBINDING to peer $" << grpid);
+                pg->resetPeerState_LOCKED(m_SocketID);
+                peer = SRT_INVALID_SOCK;
+            }
+
             if (peer == SRT_INVALID_SOCK)
             {
                 // This is the first connection within this group, so this group
@@ -3462,6 +3484,8 @@ bool srt::CUDT::interpretGroup(const int32_t groupdata[], size_t data_size SRT_A
                         log << CONID() << "HS/RSP: group $" << pg->id() << " ALREADY MAPPED to peer mirror $"
                         << pg->peerid());
             }
+
+            member->peer_bound = true;
         }
         m_parent->m_GroupOf->debugGroup();
     }

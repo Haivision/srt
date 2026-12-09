@@ -246,6 +246,7 @@ class CUDTUnited
     friend class CRendezvousQueue;
     friend class CCryptoControl;
     friend class TestMockCUDT;
+    friend struct TestGroupIdentity;
 
 public:
     CUDTUnited();
@@ -402,7 +403,14 @@ private:
     /// @param group The socket id should be for socket group.
     /// @return The new socket ID.
     /// @throw CUDTException if after rolling over all possible ID values nothing can be returned
+    SRT_ATTR_EXCLUDES(m_GlobControlLock)
     SRTSOCKET generateSocketID(bool group = false);
+
+    /// Same as generateSocketID(), but requires m_GlobControlLock to be
+    /// already locked (shared or exclusive) by the caller. Note that
+    /// m_GlobControlLock must be always locked before m_IDLock.
+    SRT_ATTR_REQUIRES_SHARED(m_GlobControlLock)
+    SRTSOCKET generateSocketID_LOCKED(bool group);
 
 private:
     typedef std::map<SRTSOCKET, CUDTSocket*> sockets_t; // stores all the socket structures
@@ -417,6 +425,7 @@ private:
 
     sync::SharedMutex m_GlobControlLock; // used to synchronize UDT API
 
+    SRT_ATTR_ACQUIRED_AFTER(m_GlobControlLock)
     sync::Mutex m_IDLock; // used to synchronize ID generation
 
     SRTSOCKET m_SocketIDGenerator;      // seed to generate a new unique socket ID

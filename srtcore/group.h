@@ -88,6 +88,10 @@ public:
 
         // Stats
         int64_t        pktSndDropTotal;
+
+        // Caller side only: the handshake response for this member was accepted
+        // as coming from the group's current peer group (m_PeerGroupID).
+        bool           peer_bound;
     };
 
     static SocketData prepareSocketData(CUDTSocket* s);
@@ -481,6 +485,20 @@ public:
     void readyPackets(srt::CUDT* core, int32_t ack);
 
     void syncWithSocket(const srt::CUDT& core, const HandshakeSide side);
+
+    /// Check if any member other than @a exclude has been bound to the
+    /// current peer group and is still alive (not broken or closing).
+    SRT_ATTR_REQUIRES(m_GroupLock)
+    bool hasLivePeerBoundMember_LOCKED(SRTSOCKET exclude) const;
+
+    /// Forget the state derived from the previous peer group, so that
+    /// the member @a keep, now being connected, defines it anew. Members
+    /// that are no longer alive are marked broken, so that nothing (time
+    /// base, sequences, buffered data) is taken over from them. Messages
+    /// kept for the Backup group retransmission are dropped.
+    SRT_ATTR_REQUIRES(m_GroupLock)
+    void resetPeerState_LOCKED(SRTSOCKET keep);
+
     int  getGroupData(SRT_SOCKGROUPDATA* pdata, size_t* psize);
     int  getGroupData_LOCKED(SRT_SOCKGROUPDATA* pdata, size_t* psize);
 
