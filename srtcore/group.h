@@ -289,7 +289,8 @@ private:
                 }
             }
         };
-        Best best_running;
+        Best best_running; // STABLE only: decides which member survives silencing
+        Best best_covering; // STABLE or FRESH: decides whether a stand-by member must be activated
         Best best_idle;
 
         std::vector<gli_t> weight_order;
