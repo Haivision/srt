@@ -4688,7 +4688,10 @@ EConnectStatus CUDT::processConnectResponse(const CPacket& response, CUDTExcepti
 
     if (!response.isControl(UMSG_HANDSHAKE))
     {
-        m_RejectReason = SRT_REJ_ROGUE;
+        // NOTE: Don't set m_RejectReason unless rejecting. CONN_CONFUSED only
+        // results in repeating the CONCLUSION request (the peer may be already
+        // connected and only its response got lost), and a reject reason set
+        // here would make the blocking srt_connect() report a rejection.
         if (!response.isControl())
         {
             LOGC(cnlog.Warn, log << CONID() << "processConnectResponse: received DATA while HANDSHAKE expected");
@@ -4705,6 +4708,7 @@ EConnectStatus CUDT::processConnectResponse(const CPacket& response, CUDTExcepti
             {
                 LOGC(cnlog.Error,
                         log << CONID() << "processConnectResponse: UMSG_SHUTDOWN received, rejecting connection.");
+                m_RejectReason = SRT_REJ_ROGUE;
                 return CONN_REJECT;
             }
         }
@@ -4716,6 +4720,7 @@ EConnectStatus CUDT::processConnectResponse(const CPacket& response, CUDTExcepti
             // operate connections from unknown sources). This means that
             // the connection process should be terminated anyway, on
             // whichever side it would happen.
+            m_RejectReason = SRT_REJ_ROGUE;
             return CONN_REJECT;
         }
 
@@ -4858,6 +4863,19 @@ EConnectStatus CUDT::processConnectResponse(const CPacket& response, CUDTExcepti
             // The full handshake to be sent will be filled back in the caller function -- CUDT::startConnect().
             return CONN_CONTINUE;
         }
+    }
+
+    // The CONCLUSION response must carry the ID of the accepted socket that
+    // becomes the peer of this one. Listeners affected by issue #2771 respond
+    // to a repeated CONCLUSION request with the caller's own ID, which would
+    // result in a connection that can't deliver anything to the peer.
+    if (m_ConnRes.m_iID == m_SocketID || m_ConnRes.m_iID == SRT_SOCKID_CONNREQ)
+    {
+        m_RejectReason = SRT_REJ_ROGUE;
+        LOGC(cnlog.Error,
+             log << CONID() << "processConnectResponse: CONCLUSION response with invalid peer socket ID @"
+                 << m_ConnRes.m_iID << " - rejecting.");
+        return CONN_REJECT;
     }
 
     EConnectStatus cst = postConnect(&response, false, eout);
@@ -6171,6 +6189,27 @@ bool CUDT::createSendHSResponse(uint32_t* kmdata, size_t kmdatasize, const CNetw
     // received the listener's handshake.
     addressAndSend((rsppkt));
     return true;
+}
+
+bool CUDT::resendConclusionResponse(const CNetworkInterface& hsaddr, CHandShake& w_hs) ATR_NOTHROW
+{
+    ScopedLock lk (m_ConnectionLock);
+
+    // The data from the handshake have been already interpreted and recorded
+    // when accepting; only the response is crafted again.
+    w_hs.m_iISN = m_iISN;
+    rewriteHandshakeData(m_PeerAddr, (w_hs));
+
+    uint32_t kmdata[SRTDATA_MAXSIZE];
+    size_t   kmdatasize = SRTDATA_MAXSIZE;
+    if (craftKmResponse((kmdata), (kmdatasize)) != CONN_ACCEPT)
+    {
+        LOGC(cnlog.Error, log << CONID() << "resendConclusionResponse: failed to craft KM response");
+        return false;
+    }
+
+    HLOGC(cnlog.Debug, log << CONID() << "resendConclusionResponse: REPEATING response to peer @" << m_PeerID);
+    return createSendHSResponse(kmdata, kmdatasize, hsaddr, (w_hs));
 }
 
 bool CUDT::frequentLogAllowed(size_t logid, const time_point& tnow, std::string& w_why)
@@ -12810,41 +12849,18 @@ int CUDT::processConnectRequest(const sockaddr_any& addr, CPacket& packet)
             // here because the data from the handshake have been already interpreted
             // and recorded. We just need to craft a response.
             HLOGC(cnlog.Debug,
-                  log << CONID() << "processConnectRequest: sending REPEATED handshake response req="
-                      << RequestTypeStr(hs.m_iReqType));
+                  log << CONID() << "processConnectRequest: sending REPEATED handshake response from @"
+                      << acpu->id() << "reqtype=" << RequestTypeStr(hs.m_iReqType));
 
-            // Rewrite already updated previously data in acceptAndRespond
-            acpu->rewriteHandshakeData(acpu->m_PeerAddr, (hs));
 
-            uint32_t kmdata[SRTDATA_MAXSIZE];
-            size_t   kmdatasize = SRTDATA_MAXSIZE;
-
-            // Always attach extension.
-            hs.m_extensionType = SRT_CMD_HSRSP;
-            // XXX REQUIRES LOCK ON acpu->m_ConnectionLock.
-            // Check clashes with m_LSLock!
-            EConnectStatus conn = acpu->craftKmResponse((kmdata), (kmdatasize));
-
-            if (conn != CONN_ACCEPT)
-                return conn;
-
-            packet.setLength(controlPayloadSize(addr.family()));
-            // XXX REQUIRES LOCK ON acpu->m_ConnectionLock.
-            // Check clashes with m_LSLock!
-            if (!acpu->createSrtHandshake(SRT_CMD_HSRSP, SRT_CMD_KMRSP,
-                        kmdata, kmdatasize,
-                        (packet), (hs)))
+            if (!acpu->resendConclusionResponse(use_source_addr, (hs)))
             {
-                HLOGC(cnlog.Debug,
-                      log << CONID() << "processConnectRequest: rejecting due to problems in createSrtHandshake.");
                 result        = -1; // enforce fallthrough for the below condition!
-                hs.m_iReqType = URQFailure(m_RejectReason == SRT_REJ_UNKNOWN ? int(SRT_REJ_IPE) : m_RejectReason.load());
-            }
-            else
-            {
-                // Send the crafted handshake
-                HLOGC(cnlog.Debug, log << CONID() << "processConnectRequest: SENDING (repeated) HS (a): " << hs.show());
-                acpu->addressAndSend((packet));
+                const int reason = acpu->m_RejectReason.load();
+                hs.m_iReqType = URQFailure(reason == SRT_REJ_UNKNOWN ? int(SRT_REJ_IPE) : reason);
+                HLOGC(cnlog.Debug,
+                      log << CONID() << "processConnectRequest: rejecting due to problems in crafting the response; reqtype="
+                          << RequestTypeStr(hs.m_iReqType));
             }
         }
 

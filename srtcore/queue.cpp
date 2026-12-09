@@ -1894,11 +1894,9 @@ bool CRcvQueue::worker_TryAcceptedSocket(const CPacket& pkt, const sockaddr_any&
     if (0 != hs.load_from(pkt.data(), pkt.size()))
         return false;
 
-    if (hs.m_iReqType != URQ_CONCLUSION)
+    // HSv4 callers are rejected by the listener, so they can't have an accepted socket.
+    if (hs.m_iReqType != URQ_CONCLUSION || hs.m_iVersion < CUDT::HS_VERSION_SRT1)
         return false;
-
-    if (hs.m_iVersion >= CUDT::HS_VERSION_SRT1)
-        hs.m_extensionType = SRT_CMD_HSRSP;
 
     // Ok, at last we have a peer ID info
     SRTSOCKET peerid = hs.m_iID;
@@ -1921,18 +1919,19 @@ bool CRcvQueue::worker_TryAcceptedSocket(const CPacket& pkt, const sockaddr_any&
         return false;
     }
 
-    HLOGC(cnlog.Debug, log << "FOUND accepted socket @" << u->m_SocketID << " that is a peer for -@"
-            << peerid << " - DISPATCHING to it to resend HS response");
-
-    uint32_t kmdata[SRTDATA_MAXSIZE];
-    size_t   kmdatasize = SRTDATA_MAXSIZE;
-    if (u->craftKmResponse((kmdata), (kmdatasize)) != CONN_ACCEPT)
+    // Same as CUDTUnited::locatePeer(), require also the ISN to match, so that
+    // only a repetition of the request that has created this socket is responded.
+    if (hs.m_iISN != u->peerISN())
     {
-        HLOGC(cnlog.Debug, log << "craftKmResponse: failed");
+        HLOGC(cnlog.Debug, log << "worker_TryAcceptedSocket: accepted socket @" << u->m_SocketID << " for peer -@"
+                << peerid << " has ISN=" << u->peerISN() << ", request has ISN=" << hs.m_iISN << " - rejecting");
         return false;
     }
 
-    return u->createSendHSResponse_WITHLOCK(kmdata, kmdatasize, pkt.udpDestAddr(), (hs));
+    HLOGC(cnlog.Debug, log << "FOUND accepted socket @" << u->m_SocketID << " that is a peer for -@"
+            << peerid << " - DISPATCHING to it to resend HS response");
+
+    return u->resendConclusionResponse(pkt.udpDestAddr(), (hs));
 }
 
 EConnectStatus CRcvQueue::worker_RetryOrRendezvous(CUDT* u, const CPacket& packet)

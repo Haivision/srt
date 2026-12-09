@@ -990,12 +990,14 @@ private:
     SRT_TSA_NEEDS_LOCKED(m_ConnectionLock)
     bool createSendHSResponse(uint32_t* kmdata, size_t kmdatasize, const CNetworkInterface& hsaddr, CHandShake& w_hs) ATR_NOTHROW;
 
+    /// Send again the CONCLUSION response to the caller that has repeated its
+    /// CONCLUSION request because the response sent by acceptAndRespond() was lost.
+    /// The handshake from the request is used as a base, but all fields that
+    /// describe this socket, including its ID, are rewritten.
+    /// @param hsaddr [in] The local address at which the request was received.
+    /// @param w_hs [in/out] The handshake from the repeated request (in), the response sent (out).
     SRT_TSA_NEEDS_NONLOCKED(m_ConnectionLock)
-    bool createSendHSResponse_WITHLOCK(uint32_t* kmdata, size_t kmdatasize, const CNetworkInterface& hsaddr, CHandShake& w_hs) ATR_NOTHROW
-    {
-        sync::ScopedLock lk (m_ConnectionLock);
-        return createSendHSResponse(kmdata, kmdatasize, hsaddr, (w_hs));
-    }
+    bool resendConclusionResponse(const CNetworkInterface& hsaddr, CHandShake& w_hs) ATR_NOTHROW;
 
     /// Write back to the hs structure the data after they have been
     /// negotiated by acceptAndRespond.

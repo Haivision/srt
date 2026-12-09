@@ -339,13 +339,13 @@ void LinkBreaker::run()
             int n = (int)::recvfrom(m_front, buf, sizeof buf, 0, cli.get(), &clen);
             cli.len = clen;
             have_cli = n > 0;
-            if (n > 0 && !drop)
+            if (n > 0 && !drop && (!filter || filter(buf, n, false)))
                 ::sendto(m_back, buf, n, 0, up.get(), up.size());
         }
         if (FD_ISSET(m_back, &rs))
         {
             int n = (int)::recvfrom(m_back, buf, sizeof buf, 0, NULL, NULL);
-            if (n > 0 && have_cli && !drop)
+            if (n > 0 && have_cli && !drop && (!filter || filter(buf, n, true)))
                 ::sendto(m_front, buf, n, 0, cli.get(), cli.size());
         }
     }
