@@ -4794,7 +4794,10 @@ EConnectStatus srt::CUDT::processConnectResponse(const CPacket& response, CUDTEx
 
     if (!response.isControl(UMSG_HANDSHAKE))
     {
-        m_RejectReason = SRT_REJ_ROGUE;
+        // NOTE: Don't set m_RejectReason unless rejecting. CONN_CONFUSED only
+        // results in repeating the CONCLUSION request (the peer may be already
+        // connected and only its response got lost), and a reject reason set
+        // here would make the blocking srt_connect() report a rejection.
         if (!response.isControl())
         {
             LOGC(cnlog.Warn, log << CONID() << "processConnectResponse: received DATA while HANDSHAKE expected");
@@ -4811,6 +4814,7 @@ EConnectStatus srt::CUDT::processConnectResponse(const CPacket& response, CUDTEx
             {
                 LOGC(cnlog.Error,
                         log << CONID() << "processConnectResponse: UMSG_SHUTDOWN received, rejecting connection.");
+                m_RejectReason = SRT_REJ_ROGUE;
                 return CONN_REJECT;
             }
         }
@@ -4822,6 +4826,7 @@ EConnectStatus srt::CUDT::processConnectResponse(const CPacket& response, CUDTEx
             // operate connections from unknown sources). This means that
             // the connection process should be terminated anyway, on
             // whichever side it would happen.
+            m_RejectReason = SRT_REJ_ROGUE;
             return CONN_REJECT;
         }
 
@@ -4986,6 +4991,26 @@ EConnectStatus srt::CUDT::processConnectResponse(const CPacket& response, CUDTEx
             // The full handshake to be sent will be filled back in the caller function -- CUDT::startConnect().
             return CONN_CONTINUE;
         }
+    }
+
+    // The CONCLUSION response must carry the ID of the accepted socket that
+    // becomes the peer of this one. Some listeners affected by issue #2771 respond
+    // to a repeated CONCLUSION request with the caller's own ID, which would
+    // result in a connection that can't deliver anything to the peer.
+    //
+    // NOTE: Socket IDs are unique only within one SRT instance, so a peer in
+    // another process may legitimately get an accepted socket with the same ID
+    // as this one. Such a response can't be distinguished from the faulty one
+    // and is rejected, too. IDs start from a random value in a range of about
+    // 2^30, so this is extremely unlikely, and a new connection attempt gets
+    // another accepted socket ID.
+    if (m_ConnRes.m_iID == m_SocketID || m_ConnRes.m_iID == 0)
+    {
+        m_RejectReason = SRT_REJ_ROGUE;
+        LOGC(cnlog.Error,
+             log << CONID() << "processConnectResponse: CONCLUSION response with invalid peer socket ID @"
+                 << m_ConnRes.m_iID << " - rejecting.");
+        return CONN_REJECT;
     }
 
     return postConnect(&response, false, eout);
@@ -6283,6 +6308,42 @@ void srt::CUDT::acceptAndRespond(const sockaddr_any& agent, const sockaddr_any& 
     // coming as connected, but continue repeated handshake until finally
     // received the listener's handshake.
     addressAndSend((rsppkt));
+}
+
+bool srt::CUDT::resendConclusionResponse(CPacket& w_pkt, CHandShake& w_hs)
+{
+    ScopedLock lk (m_ConnectionLock);
+
+    // The data from the handshake have been already interpreted and recorded
+    // when accepting; only the response is crafted again.
+    rewriteHandshakeData(m_PeerAddr, (w_hs));
+
+    uint32_t kmdata[SRTDATA_MAXSIZE];
+    size_t   kmdatasize = 0;
+
+    if (w_hs.m_iVersion >= HS_VERSION_SRT1)
+    {
+        // Always attach extension.
+        w_hs.m_extension = true;
+        kmdatasize = SRTDATA_MAXSIZE;
+        if (craftKmResponse((kmdata), (kmdatasize)) != CONN_ACCEPT)
+        {
+            LOGC(cnlog.Error, log << CONID() << "resendConclusionResponse: failed to craft KM response");
+            return false;
+        }
+    }
+
+    w_pkt.setLength(controlPayloadSize(m_PeerAddr.family()));
+    if (!createSrtHandshake(SRT_CMD_HSRSP, SRT_CMD_KMRSP, kmdata, kmdatasize, (w_pkt), (w_hs)))
+    {
+        LOGC(cnlog.Error, log << CONID() << "resendConclusionResponse: failed to create the handshake");
+        return false;
+    }
+
+    HLOGC(cnlog.Debug, log << CONID() << "resendConclusionResponse: REPEATING response to peer @" << m_PeerID
+            << ": " << w_hs.show());
+    addressAndSend((w_pkt));
+    return true;
 }
 
 bool srt::CUDT::frequentLogAllowed(size_t logid, const time_point& tnow, std::string& w_why)
@@ -12164,45 +12225,16 @@ int srt::CUDT::processConnectRequest(const sockaddr_any& addr, CPacket& packet)
             // here because the data from the handshake have been already interpreted
             // and recorded. We just need to craft a response.
             HLOGC(cnlog.Debug,
-                  log << CONID() << "processConnectRequest: sending REPEATED handshake response req="
-                      << RequestTypeStr(hs.m_iReqType));
+                  log << CONID() << "processConnectRequest: sending REPEATED handshake response from @"
+                      << acpu->socketID());
 
-            // Rewrite already updated previously data in acceptAndRespond
-            acpu->rewriteHandshakeData(acpu->m_PeerAddr, (hs));
-
-            uint32_t kmdata[SRTDATA_MAXSIZE];
-            size_t   kmdatasize = SRTDATA_MAXSIZE;
-            EConnectStatus conn = CONN_ACCEPT;
-
-            if (hs.m_iVersion >= HS_VERSION_SRT1)
-            {
-                // Always attach extension.
-                hs.m_extension = true;
-                conn = acpu->craftKmResponse((kmdata), (kmdatasize));
-            }
-            else
-            {
-                kmdatasize = 0;
-            }
-
-            if (conn != CONN_ACCEPT)
-                return conn;
-
-            packet.setLength(controlPayloadSize(addr.family()));
-            if (!acpu->createSrtHandshake(SRT_CMD_HSRSP, SRT_CMD_KMRSP,
-                        kmdata, kmdatasize,
-                        (packet), (hs)))
+            if (!acpu->resendConclusionResponse((packet), (hs)))
             {
                 HLOGC(cnlog.Debug,
-                      log << CONID() << "processConnectRequest: rejecting due to problems in createSrtHandshake.");
+                      log << CONID() << "processConnectRequest: rejecting due to problems in crafting the response.");
                 result        = -1; // enforce fallthrough for the below condition!
-                hs.m_iReqType = URQFailure(m_RejectReason == SRT_REJ_UNKNOWN ? int(SRT_REJ_IPE) : m_RejectReason.load());
-            }
-            else
-            {
-                // Send the crafted handshake
-                HLOGC(cnlog.Debug, log << CONID() << "processConnectRequest: SENDING (repeated) HS (a): " << hs.show());
-                acpu->addressAndSend((packet));
+                const int reason = acpu->m_RejectReason.load();
+                hs.m_iReqType = URQFailure(reason == SRT_REJ_UNKNOWN ? int(SRT_REJ_IPE) : reason);
             }
         }
 

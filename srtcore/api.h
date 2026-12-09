@@ -445,6 +445,7 @@ private:
     CUDTSocket* locateSocket_LOCKED(SRTSOCKET u);
     CUDTSocket* locatePeer(const sockaddr_any& peer, const SRTSOCKET id, int32_t isn);
 
+
 #if ENABLE_BONDING
     CUDTGroup* locateAcquireGroup(SRTSOCKET u, ErrorHandling erh = ERH_RETURN);
     CUDTGroup* acquireSocketsGroup(CUDTSocket* s);
@@ -486,6 +487,9 @@ private:
     bool abandonAtProcessExit();
 
 public:
+    /// Same as locatePeer(), but the returned socket is acquired (must be released with apiRelease()).
+    CUDTSocket* locateAcquirePeer(const sockaddr_any& peer, const SRTSOCKET id, int32_t isn);
+
     struct SocketKeeper
     {
         CUDTSocket* socket;

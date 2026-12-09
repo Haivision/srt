@@ -1486,8 +1486,65 @@ srt::EConnectStatus srt::CRcvQueue::worker_ProcessConnectionRequest(CUnit* unit,
         return listener_ret == SRT_REJ_UNKNOWN ? CONN_CONTINUE : CONN_REJECT;
     }
 
+    // The listener may have been closed after accepting the connection, while the
+    // caller still repeats the CONCLUSION request because it hasn't got the response.
+    if (worker_TryAcceptedSocket(unit, addr))
+    {
+        HLOGC(cnlog.Debug, log << "connection request to an accepted socket succeeded");
+        return CONN_CONTINUE;
+    }
+
     // If there's no listener waiting for the packet, just store it into the queue.
     return worker_TryAsyncRend_OrStore(0, unit, addr); // 0 id because the packet came in with that very ID.
+}
+
+bool srt::CRcvQueue::worker_TryAcceptedSocket(CUnit* unit, const sockaddr_any& addr)
+{
+    CPacket& pkt = unit->m_Packet;
+
+    // We are working with a possibly HS packet... check that.
+    if (pkt.getLength() < CHandShake::m_iContentSize || !pkt.isControl(UMSG_HANDSHAKE))
+        return false;
+
+    CHandShake hs;
+    if (0 != hs.load_from(pkt.m_pcData, pkt.getLength()))
+        return false;
+
+    // HSv4 callers are rejected by the listener, so they can't have an accepted socket.
+    if (hs.m_iReqType != URQ_CONCLUSION || hs.m_iVersion < CUDT::HS_VERSION_SRT1)
+        return false;
+
+    // Same as in CUDTUnited::newConnection(), only a repetition of the request
+    // that has created the accepted socket is responded (matching peer ID and ISN).
+    CUDTSocket* s = CUDT::uglobal().locateAcquirePeer(addr, hs.m_iID, hs.m_iISN);
+    if (!s)
+    {
+        HLOGC(cnlog.Debug, log << "worker_TryAcceptedSocket: no accepted socket for peer -@" << hs.m_iID
+                               << " and address: " << addr.str());
+        return false;
+    }
+
+    // Acquired in locateAcquirePeer.
+    CUDTUnited::SocketKeeper keep;
+    keep.socket = s;
+
+    CUDT* u = &s->core();
+    if (!u->m_bConnected || u->m_bBroken || u->m_bClosing)
+        return false;
+
+    // The response is sent through the multiplexer of the accepted socket,
+    // so it would reach the caller from a different local address.
+    if (u->m_pRcvQueue != this)
+    {
+        HLOGC(cnlog.Debug, log << "worker_TryAcceptedSocket: accepted socket @" << u->m_SocketID
+                << " uses a different multiplexer - NOT responding");
+        return false;
+    }
+
+    HLOGC(cnlog.Debug, log << "worker_TryAcceptedSocket: FOUND accepted socket @" << u->m_SocketID
+            << " that is a peer for -@" << hs.m_iID << " - DISPATCHING to it to resend HS response");
+
+    return u->resendConclusionResponse((pkt), (hs));
 }
 
 srt::EConnectStatus srt::CRcvQueue::worker_ProcessAddressedPacket(int32_t id, CUnit* unit, const sockaddr_any& addr)
