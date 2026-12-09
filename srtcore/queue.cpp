@@ -1532,6 +1532,15 @@ bool srt::CRcvQueue::worker_TryAcceptedSocket(CUnit* unit, const sockaddr_any& a
     if (!u->m_bConnected || u->m_bBroken || u->m_bClosing)
         return false;
 
+    // The response is sent through the multiplexer of the accepted socket,
+    // so it would reach the caller from a different local address.
+    if (u->m_pRcvQueue != this)
+    {
+        HLOGC(cnlog.Debug, log << "worker_TryAcceptedSocket: accepted socket @" << u->m_SocketID
+                << " uses a different multiplexer - NOT responding");
+        return false;
+    }
+
     HLOGC(cnlog.Debug, log << "worker_TryAcceptedSocket: FOUND accepted socket @" << u->m_SocketID
             << " that is a peer for -@" << hs.m_iID << " - DISPATCHING to it to resend HS response");
 

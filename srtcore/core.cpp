@@ -4973,6 +4973,13 @@ EConnectStatus srt::CUDT::processConnectResponse(const CPacket& response, CUDTEx
     // becomes the peer of this one. Some listeners affected by issue #2771 respond
     // to a repeated CONCLUSION request with the caller's own ID, which would
     // result in a connection that can't deliver anything to the peer.
+    //
+    // NOTE: Socket IDs are unique only within one SRT instance, so a peer in
+    // another process may legitimately get an accepted socket with the same ID
+    // as this one. Such a response can't be distinguished from the faulty one
+    // and is rejected, too. IDs start from a random value in a range of about
+    // 2^30, so this is extremely unlikely, and a new connection attempt gets
+    // another accepted socket ID.
     if (m_ConnRes.m_iID == m_SocketID || m_ConnRes.m_iID == 0)
     {
         m_RejectReason = SRT_REJ_ROGUE;
