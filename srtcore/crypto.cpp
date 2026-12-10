@@ -663,14 +663,16 @@ void srt::CCryptoControl::sendKeysToPeer(CUDT* sock SRT_ATR_UNUSED, int iSRTT SR
 bool srt::CCryptoControl::checkLegacyKmxTimeout(const sync::steady_clock::duration& timeout SRT_ATR_UNUSED)
 {
 #ifdef SRT_ENABLE_ENCRYPTION
-    sync::ScopedLock lck(m_mtxLock);
+    using namespace srt::sync;
+
+    ScopedLock lck(m_mtxLock);
     if (!isLegacyKmxPending())
         return true;
 
     if (m_bLegacyKmxTimedOut)
         return false;
 
-    const sync::steady_clock::time_point now = sync::steady_clock::now();
+    const steady_clock::time_point now = steady_clock::now();
     if (is_zero(m_tsLegacyKmxStart))
     {
         m_tsLegacyKmxStart = now;
@@ -681,7 +683,7 @@ bool srt::CCryptoControl::checkLegacyKmxTimeout(const sync::steady_clock::durati
         m_SndKmMsg[0].iPeerRetry = 0;
         m_SndKmMsg[1].iPeerRetry = 0;
         LOGC(cnlog.Error, log << CONID() << "Encryption: no KM response from the peer within "
-                << sync::FormatDuration<sync::DUNIT_MS>(timeout) << " - KMREQ no longer sent");
+                << FormatDuration<DUNIT_MS>(timeout) << " - KMREQ no longer sent");
         return false;
     }
 
@@ -878,7 +880,9 @@ srt::CCryptoControl::CCryptoControl(SRTSOCKET id)
     , m_bUseGcm153(false)
     , m_bErrorReported(false)
     , m_bLegacyKmx(false)
+#ifdef SRT_ENABLE_ENCRYPTION
     , m_bLegacyKmxTimedOut(false)
+#endif
     , m_iForcedRefresh(FRS_NONE)
 #ifdef SRT_ENABLE_ENCRYPTION
     , m_iForcedRefreshKi(0)

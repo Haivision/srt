@@ -92,8 +92,10 @@ private:
     // connection is established: the sender sends KMREQ through UMSG_EXT
     // and repeats it until it gets the KMRSP or the timeout expires.
     bool m_bLegacyKmx;
+#ifdef SRT_ENABLE_ENCRYPTION
     sync::steady_clock::time_point m_tsLegacyKmxStart;
     bool m_bLegacyKmxTimedOut;
+#endif
 
     // Separation of the keys used in both directions of an HSv5 connection.
     // Using the same SEK/salt in both directions would reuse the keystream,
