@@ -1599,12 +1599,34 @@ if (ENABLE_UNITTESTS AND ENABLE_CXX11)
 
 	set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 
-	# Version ranges are only supported with CMake 3.19 or later.
 	# Need GTest v1.10 or higher to support GTEST_SKIP.
-	if (${CMAKE_VERSION} VERSION_LESS "3.19.0")
-		find_package(GTest 1.10)
+	# GTest v1.13 and newer require C++14, so for the tests built with an earlier
+	# standard only v1.10 to v1.12 can be used. The version of the package found
+	# by the FindGTest module can't be determined (version ranges are ignored),
+	# so only the package with the CMake config, which defines the version, is
+	# accepted in this case, otherwise v1.12 is fetched.
+	set (SRT_TEST_STDCXX "${USE_CXX_STD_APP}")
+	if (SRT_TEST_STDCXX STREQUAL "")
+		set (SRT_TEST_STDCXX "${CMAKE_CXX_STANDARD}")
+	endif()
+	if (SRT_TEST_STDCXX MATCHES "^(98|03|11)$")
+		message(STATUS "GTEST: tests use C++${SRT_TEST_STDCXX}, so GTest 1.10 to 1.12 is required")
+		include(GoogleTest) # Otherwise provided by FindGTest (gtest_discover_tests)
+		find_package(GTest CONFIG QUIET)
+		if (GTest_FOUND AND (GTest_VERSION VERSION_LESS "1.10" OR NOT GTest_VERSION VERSION_LESS "1.13"))
+			message(STATUS "GTEST: found version ${GTest_VERSION} not usable with C++${SRT_TEST_STDCXX}")
+			set (GTest_FOUND 0)
+		endif()
+		if (GTest_FOUND)
+			message(STATUS "GTEST: found version ${GTest_VERSION}")
+			set (GTEST_FOUND 1)
+			set (GTEST_INCLUDE_DIRS "")
+			set (GTEST_BOTH_LIBRARIES GTest::gtest_main GTest::gtest)
+		else()
+			set (GTEST_FOUND 0)
+		endif()
 	else()
-		find_package(GTest 1.10...1.12)
+		find_package(GTest 1.10)
 	endif()
 	if (NOT GTEST_FOUND)
 		message(STATUS "GTEST not found! Fetching from git.")
