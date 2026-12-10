@@ -35,6 +35,97 @@ TEST(CryptoKMRSP, RejectsMalformedLengths)
     EXPECT_EQ(crypt.processSrtMsg_KMRSP(garbage.data(), 0, srtv, false), srt::SRT_CMD_NONE);
 }
 
+namespace
+{
+// Initialize as the sender (initiator) with a passphrase. Unidirectional is HSv4.
+void InitCryptoSender(srt::CCryptoControl& w_crypt, bool bidirectional)
+{
+    using namespace srt;
+
+    const std::string pwd = "abcdefghijk";
+    CSrtConfig cfg;
+    memset(&cfg.CryptoSecret, 0, sizeof(cfg.CryptoSecret));
+    cfg.CryptoSecret.typ = HAICRYPT_SECTYP_PASSPHRASE;
+    cfg.CryptoSecret.len = pwd.size();
+    memcpy((cfg.CryptoSecret.str), pwd.c_str(), pwd.size());
+    w_crypt.setCryptoSecret(cfg.CryptoSecret);
+    w_crypt.setCryptoKeylen(16);
+    cfg.iCryptoMode = CSrtConfig::CIPHER_MODE_AES_CTR;
+
+    ASSERT_TRUE(w_crypt.init(HSD_INITIATOR, cfg, bidirectional, false));
+    ASSERT_EQ(w_crypt.m_SndKmState, SRT_KM_S_SECURING);
+}
+}
+
+// HSv4 initial key exchange: KMREQ is repeated regardless of the number
+// of attempts, until the timeout, after which it's no longer sent.
+TEST(CryptoLegacyKmx, TimeoutStopsRetransmission)
+{
+    using namespace srt;
+
+    CCryptoControl crypt(0);
+    InitCryptoSender((crypt), false);
+    ASSERT_TRUE(crypt.isLegacyKmxPending());
+
+    const sync::steady_clock::duration timeout = sync::milliseconds_from(100);
+    EXPECT_TRUE(crypt.checkLegacyKmxTimeout(timeout));
+    EXPECT_TRUE(crypt.getKmMsg_needSend(0, true));
+
+    // Exhaust the retry counter: the KMREQ is still to be sent until the timeout.
+    for (int i = 0; i < 20; ++i)
+        crypt.getKmMsg_markSent(0, true);
+    EXPECT_FALSE(crypt.getKmMsg_needSend(0, true));
+    EXPECT_TRUE(crypt.checkLegacyKmxTimeout(timeout));
+    EXPECT_TRUE(crypt.getKmMsg_needSend(0, true));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_FALSE(crypt.checkLegacyKmxTimeout(timeout));
+    EXPECT_FALSE(crypt.getKmMsg_needSend(0, true));
+    EXPECT_FALSE(crypt.getKmMsg_needSend(1, true));
+
+    // Still reported as failed, and the KMREQ isn't resumed.
+    EXPECT_FALSE(crypt.checkLegacyKmxTimeout(timeout));
+    EXPECT_FALSE(crypt.getKmMsg_needSend(0, true));
+    EXPECT_EQ(crypt.m_SndKmState, SRT_KM_S_SECURING);
+}
+
+// HSv4 initial key exchange: a failure KMRSP from the peer ends the
+// pending state with the failure reported by the peer.
+TEST(CryptoLegacyKmx, FailureResponse)
+{
+    using namespace srt;
+
+    const SRT_KM_STATE states[] = { SRT_KM_S_NOSECRET, SRT_KM_S_BADSECRET };
+    for (size_t i = 0; i < sizeof(states)/sizeof(states[0]); ++i)
+    {
+        CCryptoControl crypt(0);
+        InitCryptoSender((crypt), false);
+        ASSERT_TRUE(crypt.isLegacyKmxPending());
+
+        uint32_t wire = states[i];
+        uint32_t input = 0;
+        NtoHLA(&input, &wire, 1);
+        crypt.processSrtMsg_KMRSP(&input, sizeof(input), SrtVersion(1, 2, 3), false);
+
+        EXPECT_FALSE(crypt.isLegacyKmxPending());
+        EXPECT_EQ(crypt.m_SndKmState, states[i]);
+        EXPECT_FALSE(crypt.getKmMsg_needSend(0, true));
+        // Not pending, so no timeout to report.
+        EXPECT_TRUE(crypt.checkLegacyKmxTimeout(sync::steady_clock::duration::zero()));
+    }
+}
+
+// HSv5 does the key exchange in the handshake: the HSv4 timeout doesn't apply.
+TEST(CryptoLegacyKmx, NotApplicableToHSv5)
+{
+    using namespace srt;
+
+    CCryptoControl crypt(0);
+    InitCryptoSender((crypt), true);
+    EXPECT_FALSE(crypt.isLegacyKmxPending());
+    EXPECT_TRUE(crypt.checkLegacyKmxTimeout(sync::steady_clock::duration::zero()));
+}
+
 
 #ifdef ENABLE_AEAD_API_PREVIEW
 

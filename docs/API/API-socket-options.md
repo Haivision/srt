@@ -378,6 +378,13 @@ before giving up with error status. The value applies for both caller and
 rendezvous modes. For the rendezvous mode (see `SRTO_RENDEZVOUS`) the effective
 connection timeout will be 10 times the value set with `SRTO_CONNTIMEO`.
 
+This value is also the timeout for establishing encryption with a peer of SRT
+version earlier than 1.3.0 (HSv4 handshake), where the keys are exchanged after
+the connection is established. The sender repeats the key material request
+until it gets a response or this timeout expires, after which the request is no
+longer sent. If no response was received, the connection is broken if
+[`SRTO_ENFORCEDENCRYPTION`](#SRTO_ENFORCEDENCRYPTION) is set to TRUE.
+
 [Return to list](#list-of-options)
 
 ---
@@ -457,13 +464,32 @@ Enables or disables time drift tracer (receiver).
 This option enforces that both connection parties have the same passphrase
 set, or both do not set the passphrase, otherwise the connection is rejected.
 
-When this option is set to FALSE **on both connection parties**, the
-connection is allowed even if the passphrase differs on both parties,
-or it was set only on one party. Note that the party that has set a passphrase
-is still allowed to send data over the network. However, the receiver will not
-be able to decrypt that data and will not deliver it to the application. The
-party that has set no passphrase can send (unencrypted) data that will be
-successfully received by its peer.
+When this option is set to FALSE **on both connection parties**, the connection
+is allowed even if the passphrases differ, or a passphrase was set by only one
+party. A peer of SRT version earlier than 1.3.0 behaves as if it had this
+option set to FALSE. Data packets are still sent over the network; if the
+sending party:
+
+* has set a passphrase, the packets are encrypted, and the receiver can't
+decrypt them and doesn't deliver them to the application;
+
+* has set no passphrase, the packets are sent unencrypted, and the receiver
+delivers them to the application.
+
+**Peers of SRT version earlier than 1.3.0** (HSv4 handshake): the connection
+can't be rejected, because the keys are exchanged only after it is established.
+In this case:
+
+* Only the sender (see `SRTO_SENDER`) decides whether the connection is
+maintained; the receiver only reports the key exchange failure to it. If the
+peer reports no passphrase or a different one, or doesn't respond to the key
+material request within the connection timeout (see `SRTO_CONNTIMEO`), the
+connection is broken if this flag is TRUE on the sender. Otherwise the failure
+is only reported (in the logs and through `SRTO_SNDKMSTATE`) and the connection
+is maintained.
+
+* Data packets sent before the key reaches the receiver can't be decrypted and
+are dropped, even if the passphrases match.
 
 This option can be used in some specific situations when the user knows
 both parties of the connection, so there's no possible situation of a rogue
@@ -486,8 +512,32 @@ on the network parameters -- in particular, whether the `UMSG_SHUTDOWN` message
 sent by the caller is delivered (which takes one RTT in this case) or missed
 during the interval from its creation up to the connection timeout (default = 5
 seconds). It is therefore strongly recommended that you only set this flag to
-FALSE on the listener when you are able to ensure that it is also set to FALSE
-on the caller side.
+FALSE on the listener when you are able to ensure that the behavior is
+identical also on the caller side (the caller has set this option to FALSE, or
+its version is older than 1.3.0).
+
+**Peers of SRT version earlier than 1.3.0** (HSv4 handshake): the connection
+can't be rejected, because the keys are exchanged only after the connection is
+established. In this case:
+
+* Only the sender (see [`SRTO_SENDER`](#SRTO_SENDER)) decides whether the
+connection is maintained. If the peer reports that it has no passphrase or a
+different one, or it doesn't respond to the key material request within the
+connection timeout (see [`SRTO_CONNTIMEO`](#SRTO_CONNTIMEO)), the connection is
+broken if this flag is TRUE. Otherwise the failure is only reported (in the logs
+and through [`SRTO_SNDKMSTATE`](#SRTO_SNDKMSTATE)) and the connection is
+maintained.
+
+* The receiver always reports the key exchange failure to the sender, and
+never breaks the connection on this ground.
+
+* Data packets sent before the key reaches the receiver can't be decrypted,
+and they are dropped.
+
+Regardless of the peer version, if this flag is TRUE and the receiver has set
+a passphrase, it doesn't deliver unencrypted data packets to the application.
+The connection isn't broken on this ground, as otherwise anyone able to inject
+a packet into the network could break it.
 
 [Return to list](#list-of-options)
 
