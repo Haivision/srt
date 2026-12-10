@@ -348,7 +348,10 @@ moment of `fork()` (no connected sockets, no transmission, no other thread
 inside an SRT function). If you need to call `fork()` at any time, build SRT
 with [`ENABLE_ATFORK_LEAK`](../build/build-options.md#enable_atfork_leak),
 which makes the child abandon these objects instead (with a one-time memory
-leak). See that option's description for the exact conditions.
+leak). See that option's description for the exact conditions. If the child
+process is only meant to start another program, prefer `posix_spawn()` (or
+`vfork()` immediately followed by `exec*()`): these do not run the SRT fork
+handler and can be used at any time.
 
 
 [:arrow_up: &nbsp; Back to List of Functions & Structures](#srt-api-functions)

@@ -303,10 +303,26 @@ system file descriptors of the UDP sockets or system poll objects may be also
 left open in the child process (they are closed anyway on `exec*()` if
 [`ENABLE_CLOEXEC`](#enable_cloexec) is ON).
 
-Note that in both cases, if the child process is only going to call `exec*()`,
-it should do so without calling any SRT function. The example program in
-`examples/fork-test` (built with `-DENABLE_EXAMPLES=ON`) can be
-used to check the behavior of `fork()` in various situations.
+**Starting another program.** If the child process is only going to call
+`exec*()`, the memory it leaks or deletes is irrelevant: `exec*()` replaces the
+whole address space of the process, so it is all released. The only resources
+that may survive `exec*()` are file descriptors, and SRT creates them with the
+close-on-exec flag if [`ENABLE_CLOEXEC`](#enable_cloexec) is ON (default). The
+child must not call any SRT function before `exec*()`.
+
+Still, `fork()` runs the SRT `pthread_atfork()` handler in the child, which
+reinitializes SRT there (including starting an internal thread) only to have
+it discarded by `exec*()`. In the default mode, the restrictions above apply
+to this `fork()` as well. To start another program, it is therefore cleaner
+and safer to use `posix_spawn()` (or `vfork()` immediately followed by
+`exec*()`): these do not run the `pthread_atfork()` handlers (in glibc since
+version 2.24 for `posix_spawn()`) and do not copy the SRT state, so they can be
+used at any time, regardless of this option. Note that with `vfork()` the child
+may do nothing other than call `exec*()` or `_exit()`.
+
+The example program in `examples/fork-test` (built with
+`-DENABLE_EXAMPLES=ON`) can be used to check the behavior of `fork()` in
+various situations.
 
 
 [:arrow_up: &nbsp; Back to List of Build Options](#list-of-build-options)
