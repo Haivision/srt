@@ -546,6 +546,29 @@ TEST(TestConnectionAPI, FastCleanupAfterClose)
     EXPECT_LT(elapsed_ms, 500);
 }
 
+// Excessive srt_cleanup() calls must be ignored, so that they don't break
+// the nested startup/cleanup counting for the next users of the library.
+TEST(TestConnectionAPI, ExcessiveCleanupIgnored)
+{
+    ASSERT_GE(srt_startup(), 0);
+    EXPECT_NE(srt_cleanup(), SRT_ERROR);
+    EXPECT_NE(srt_cleanup(), SRT_ERROR); // excessive
+
+    // Two independent users of the library.
+    ASSERT_GE(srt_startup(), 0);
+    ASSERT_GE(srt_startup(), 0);
+
+    const SRTSOCKET s = srt_create_socket();
+    ASSERT_NE(s, SRT_INVALID_SOCK);
+
+    // The first one leaves; the library must still be running for the other.
+    EXPECT_NE(srt_cleanup(), SRT_ERROR);
+    EXPECT_EQ(srt_getsockstate(s), SRTS_INIT);
+
+    EXPECT_NE(srt_close(s), SRT_ERROR);
+    EXPECT_NE(srt_cleanup(), SRT_ERROR);
+}
+
 // Issue #2771: the CONCLUSION response from the listener side gets lost, so the
 // caller repeats the CONCLUSION request to @0. The accepted socket must respond
 // again with its own ID, regardless of whether the listener socket is still open

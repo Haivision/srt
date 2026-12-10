@@ -1968,8 +1968,8 @@ CUDT* CRcvQueue::getListener()
 
 // XXX NOTE: TSan reports here false positive against the call
 // to locateSocket in CUDTUnited::newConnection. This here will apply
-// exclusive lock on m_pListener, while keeping shared lock on
-// CUDTUnited::m_GlobControlLock in CUDTUnited::closeAllSockets.
+// exclusive lock on m_pListener, while the caller may keep a lock on
+// CUDTUnited::m_GlobControlLock (see CUDTSocket::breakSocket_LOCKED).
 // As the other thread locks both as shared, this is no deadlock risk.
 bool CRcvQueue::removeListener(CUDT* u)
 {
