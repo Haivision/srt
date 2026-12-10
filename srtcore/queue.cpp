@@ -616,6 +616,7 @@ void CSndQueue::resetAtFork()
 {
     resetThread(&m_WorkerThread);
     m_SendOrderList.resetAtFork();
+    m_Scheduler.resetAtFork();
 }
 
 void CSndQueue::stop()
@@ -1450,6 +1451,7 @@ CRcvQueue::~CRcvQueue()
 void srt::CRcvQueue::resetAtFork()
 {
     resetThread(&m_WorkerThread);
+    resetMutex(&m_BufferLock);
     resetCond(m_BufferCond);
 }
 

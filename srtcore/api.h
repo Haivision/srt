@@ -605,6 +605,10 @@ private:
     void closeAllSockets();
     bool abandonAtProcessExit();
 
+    // Part of the fork handler (see cleanupAtFork()).
+    SRT_TSA_DISABLED
+    void abandonAtFork();
+
 private:
 
     void bindSocketToMuxer(CUDTSocket* s, const sockaddr_any& address, SYSSOCKET* psocket = NULL)

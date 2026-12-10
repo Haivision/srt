@@ -282,6 +282,12 @@ bool CGlobEvent::waitForEvent()
     return g_Sync.lock_wait_for(milliseconds_from(10));
 }
 
+void CGlobEvent::resetAtFork()
+{
+    resetMutex(&g_Sync.mutex());
+    resetCond(g_Sync.cond());
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 //
 // Random
