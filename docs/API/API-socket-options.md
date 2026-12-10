@@ -378,6 +378,13 @@ before giving up with error status. The value applies for both caller and
 rendezvous modes. For the rendezvous mode (see `SRTO_RENDEZVOUS`) the effective
 connection timeout will be 10 times the value set with `SRTO_CONNTIMEO`.
 
+This value is also the timeout for establishing encryption with a peer of SRT
+version earlier than 1.3.0 (HSv4 handshake), where the keys are exchanged after
+the connection is established. The sender repeats the key material request
+until it gets a response or this timeout expires, after which the request is no
+longer sent. If no response was received, the connection is broken if
+[`SRTO_ENFORCEDENCRYPTION`](#SRTO_ENFORCEDENCRYPTION) is set.
+
 [Return to list](#list-of-options)
 
 ---
@@ -488,6 +495,30 @@ during the interval from its creation up to the connection timeout (default = 5
 seconds). It is therefore strongly recommended that you only set this flag to
 FALSE on the listener when you are able to ensure that it is also set to FALSE
 on the caller side.
+
+**Peers of SRT version earlier than 1.3.0** (HSv4 handshake): the connection
+can't be rejected, because the keys are exchanged only after the connection is
+established. Such a peer behaves as if it had this flag set to FALSE. In this
+case:
+
+* Only the sender (see [`SRTO_SENDER`](#SRTO_SENDER)) decides whether the
+connection is maintained. If the peer reports that it has no passphrase or a
+different one, or it doesn't respond to the key material request within the
+connection timeout (see [`SRTO_CONNTIMEO`](#SRTO_CONNTIMEO)), the connection is
+broken if this flag is TRUE. Otherwise the failure is only reported (in the logs
+and through [`SRTO_SNDKMSTATE`](#SRTO_SNDKMSTATE)) and the connection is
+maintained.
+
+* The receiver always reports the key exchange failure to the sender, and
+never breaks the connection on this ground.
+
+* Data packets sent before the key reaches the receiver can't be decrypted,
+and they are lost.
+
+Regardless of the peer version, if this flag is TRUE and the receiver has set
+a passphrase, it doesn't deliver unencrypted data packets to the application.
+The connection isn't broken on this ground, as otherwise anyone able to inject
+a packet into the network could break it.
 
 [Return to list](#list-of-options)
 

@@ -660,6 +660,42 @@ void srt::CCryptoControl::sendKeysToPeer(CUDT* sock SRT_ATR_UNUSED, int iSRTT SR
 #endif
 }
 
+bool srt::CCryptoControl::checkLegacyKmxTimeout(const sync::steady_clock::duration& timeout SRT_ATR_UNUSED)
+{
+#ifdef SRT_ENABLE_ENCRYPTION
+    sync::ScopedLock lck(m_mtxLock);
+    if (!isLegacyKmxPending())
+        return true;
+
+    if (m_bLegacyKmxTimedOut)
+        return false;
+
+    const sync::steady_clock::time_point now = sync::steady_clock::now();
+    if (is_zero(m_tsLegacyKmxStart))
+    {
+        m_tsLegacyKmxStart = now;
+    }
+    else if (now - m_tsLegacyKmxStart > timeout)
+    {
+        m_bLegacyKmxTimedOut = true;
+        m_SndKmMsg[0].iPeerRetry = 0;
+        m_SndKmMsg[1].iPeerRetry = 0;
+        LOGC(cnlog.Error, log << CONID() << "Encryption: no KM response from the peer within "
+                << sync::FormatDuration<sync::DUNIT_MS>(timeout) << " - KMREQ no longer sent");
+        return false;
+    }
+
+    // Keep retransmitting (see sendKeysToPeer) until the deadline,
+    // regardless of the number of attempts.
+    for (int ki = 0; ki < 2; ++ki)
+    {
+        if (m_SndKmMsg[ki].MsgLen > 0 && m_SndKmMsg[ki].iPeerRetry <= 0)
+            m_SndKmMsg[ki].iPeerRetry = 1;
+    }
+#endif
+    return true;
+}
+
 bool srt::CCryptoControl::checkForcedRefresh(CUDT* sock SRT_ATR_UNUSED, const sync::steady_clock::duration& timeout SRT_ATR_UNUSED)
 {
 #ifdef SRT_ENABLE_ENCRYPTION
@@ -841,6 +877,8 @@ srt::CCryptoControl::CCryptoControl(SRTSOCKET id)
     , m_iCryptoMode(CSrtConfig::CIPHER_MODE_AUTO)
     , m_bUseGcm153(false)
     , m_bErrorReported(false)
+    , m_bLegacyKmx(false)
+    , m_bLegacyKmxTimedOut(false)
     , m_iForcedRefresh(FRS_NONE)
 #ifdef SRT_ENABLE_ENCRYPTION
     , m_iForcedRefreshKi(0)
@@ -877,6 +915,7 @@ bool srt::CCryptoControl::init(HandshakeSide side, const CSrtConfig& cfg, bool b
     m_RcvKmState = SRT_KM_S_UNSECURED;
     m_iCryptoMode = cfg.iCryptoMode;
     m_bUseGcm153 = bUseGcm153;
+    m_bLegacyKmx = !bidirectional; // Only HSv4 is unidirectional.
 
 #ifdef SRT_ENABLE_ENCRYPTION
     if (!cfg.bTSBPD && m_iCryptoMode == CSrtConfig::CIPHER_MODE_AUTO)

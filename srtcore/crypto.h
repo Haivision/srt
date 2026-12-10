@@ -88,6 +88,13 @@ private:
 
     bool m_bErrorReported;
 
+    // Initial key exchange of the HSv4 (pre-1.3.0) connection, done after the
+    // connection is established: the sender sends KMREQ through UMSG_EXT
+    // and repeats it until it gets the KMRSP or the timeout expires.
+    bool m_bLegacyKmx;
+    sync::steady_clock::time_point m_tsLegacyKmxStart;
+    bool m_bLegacyKmxTimedOut;
+
     // Separation of the keys used in both directions of an HSv5 connection.
     // Using the same SEK/salt in both directions would reuse the keystream,
     // as the IV is derived from the packet sequence number only.
@@ -173,6 +180,22 @@ public:
     /// @return false if the refresh failed and the connection must be broken.
     SRT_ATTR_EXCLUDES(m_mtxLock)
     bool checkForcedRefresh(CUDT* sock, const sync::steady_clock::duration& timeout);
+
+    /// True if this side has started the initial key exchange of the HSv4
+    /// connection (as a sender) and it's still waiting for the KMRSP.
+    bool isLegacyKmxPending() const
+    {
+        return m_bLegacyKmx && m_hSndCrypto && m_SndKmState == SRT_KM_S_SECURING;
+    }
+
+    /// Drive the deadline of the initial key exchange of the HSv4 connection.
+    /// The KMREQ is repeated (see sendKeysToPeer) until the peer responds
+    /// or the timeout expires, after which it's no longer sent.
+    /// To be called periodically once the connection is established.
+    /// @param timeout Maximum time to wait for the KMRSP from the peer.
+    /// @return false if the timeout has expired without the response from the peer.
+    SRT_ATTR_EXCLUDES(m_mtxLock)
+    bool checkLegacyKmxTimeout(const sync::steady_clock::duration& timeout);
 
     /// Regenerate cryptographic key material if needed.
     /// @param[in] sock If not null, the socket will be used to send the KM message to the peer (e.g. KM refresh).
