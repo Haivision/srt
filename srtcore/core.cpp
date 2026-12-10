@@ -2167,7 +2167,7 @@ int srt::CUDT::handleKMXResponse(int res, const uint32_t* srtdata_out, size_t le
         {
             // The failure is always reported to the peer, which is the sender in this case.
             // It's the sender's decision whether to break the connection (see processSrtMsg,
-            // SRT_CMD_KMRSP), so this side never breaks it.
+            // SRT_CMD_KMRSP); the receiver only reports problems.
             LOGC(cnlog.Warn,
                     log << CONID() << "KMREQ FAILURE: " << KmStateStr(SRT_KM_STATE(srtdata_out[0]))
                     << " - reporting to the peer");
