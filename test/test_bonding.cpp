@@ -2721,3 +2721,60 @@ TEST(Bonding, ReconnectAfterPeerGroupRecreatedBackup)
 {
     ReconnectAfterPeerGroupRecreatedImpl(SRT_GTYPE_BACKUP, 5580);
 }
+
+// Issue #3292: srt_cleanup() called with groups still open, including a group
+// with a running TSBPD thread, must close them all and return without hanging.
+TEST(Bonding, CleanupWithOpenGroups)
+{
+    using namespace std;
+    using namespace std::chrono;
+    using namespace srt;
+
+    ASSERT_GE(srt_startup(), 0);
+
+    const int port = 5581;
+    SRTSOCKET lsn = srt_create_socket();
+    ASSERT_NE(lsn, SRT_INVALID_SOCK);
+    const int yes = 1;
+    srt_setsockflag(lsn, SRTO_GROUPCONNECT, &yes, sizeof yes);
+    srt::sockaddr_any sa = srt::CreateAddr("127.0.0.1", port, AF_INET);
+    ASSERT_NE(srt_bind(lsn, sa.get(), sa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
+
+    SRTSOCKET grp = srt_create_group(SRT_GTYPE_BROADCAST);
+    ASSERT_NE(grp, SRT_INVALID_SOCK);
+    const int tmo = 1000;
+    srt_setsockflag(grp, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+
+    SRT_SOCKGROUPCONFIG cfg = srt_prepare_endpoint(NULL, sa.get(), sa.size());
+    ASSERT_NE(srt_connect_group(grp, &cfg, 1), SRT_ERROR) << srt_getlasterror_str();
+
+    srt::sockaddr_any adr;
+    SRTSOCKET acc = srt_accept(lsn, adr.get(), &adr.len);
+    ASSERT_NE(acc, SRT_INVALID_SOCK);
+    srt_setsockflag(acc, SRTO_RCVTIMEO, &tmo, sizeof tmo);
+
+    // Receiving data starts the TSBPD thread of the accepted group.
+    const char text[] = "data";
+    for (int i = 0; i < 5; ++i)
+        ASSERT_NE(srt_sendmsg(grp, text, sizeof text, -1, true), SRT_ERROR) << srt_getlasterror_str();
+    char buf[1500];
+    ASSERT_EQ(srt_recvmsg(acc, buf, sizeof buf), int(sizeof text)) << srt_getlasterror_str();
+
+    // Nothing is closed by the application. Run cleanup in a separate
+    // thread so that a hang is reported as a failure.
+    promise<SRTSTATUS> done;
+    future<SRTSTATUS> result = done.get_future();
+    thread cleaner([&done]() { done.set_value(srt_cleanup()); });
+
+    if (result.wait_for(seconds(5)) != future_status::ready)
+    {
+        cleaner.detach();
+        FAIL() << "srt_cleanup() did not return in 5 seconds";
+    }
+    cleaner.join();
+    EXPECT_NE(result.get(), SRT_ERROR);
+
+    EXPECT_EQ(TestGroupIdentity::group(grp), (CUDTGroup*)NULL);
+    EXPECT_EQ(TestGroupIdentity::group(acc), (CUDTGroup*)NULL);
+}

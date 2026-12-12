@@ -440,8 +440,8 @@ CUDTUnited::~CUDTUnited()
     stopGarbageCollector();
     m_InitLock.unlock();
 
-    // DO NOT call closeAllSockets() here; instead rely on that
-    // all sockets have been closed when exiting the GC.
+    // DO NOT call cleanupAllSockets() here; instead rely on that
+    // all sockets and groups have been closed when exiting the GC.
     releaseMutex(m_GlobControlLock);
     releaseMutex(m_IDLock);
     releaseMutex(m_InitLock);
@@ -539,112 +539,6 @@ void CUDTUnited::cleanupAllSockets(bool fork_child)
     m_mMultiplexer.clear();
 }
 
-void CUDTUnited::closeAllSockets()
-{
-    // remove all sockets and multiplexers
-    HLOGC(inlog.Debug, log << "GC: GLOBAL EXIT - releasing all pending sockets. Acquiring control lock...");
-
-    {
-        // Pre-closing: run over all open sockets and close them.
-        SharedLock glock(m_GlobControlLock);
-
-        for (sockets_t::iterator i = m_Sockets.begin(); i != m_Sockets.end(); ++i)
-        {
-            CUDTSocket* s = i->second;
-            s->breakSocket_LOCKED(SRT_CLS_CLEANUP);
-
-#if SRT_ENABLE_BONDING
-            if (s->m_GroupOf)
-            {
-                HLOGC(smlog.Debug, log << "@" << s->id() << " IS MEMBER OF $" << s->m_GroupOf->id() << " (IPE?) - REMOVING FROM GROUP");
-                s->removeFromGroup(false);
-            }
-#endif
-        }
-    }
-
-    {
-        ExclusiveLock glock(m_GlobControlLock);
-
-        // Do not do generative expiry removal - there's no chance
-        // anyone can extract the close reason information since this point on.
-        m_ClosedDatabase.clear();
-
-        for (sockets_t::iterator i = m_Sockets.begin(); i != m_Sockets.end(); ++i)
-        {
-            CUDTSocket* s = i->second;
-
-            // NOTE: not removing the socket from m_Sockets.
-            // This is a loop over m_Sockets and after this loop ends,
-            // this whole container will be cleared.
-            swipeSocket_LOCKED(i->first, s, SWIPE_LATER);
-
-            if (s->m_ListenSocket != SRT_SOCKID_CONNREQ)
-            {
-                // remove from listener's queue
-                sockets_t::iterator ls = m_Sockets.find(s->m_ListenSocket);
-                if (ls == m_Sockets.end())
-                {
-                    ls = m_ClosedSockets.find(s->m_ListenSocket);
-                    if (ls == m_ClosedSockets.end())
-                        continue;
-                }
-
-                HLOGC(smlog.Debug, log << "@" << s->id() << " removed from queued sockets of listener @" << ls->second->id());
-                ls->second->m_AcceptLock.lock();
-                ls->second->m_QueuedSockets.erase(s->id());
-                ls->second->m_AcceptLock.unlock();
-            }
-        }
-        m_Sockets.clear();
-
-        for (sockets_t::iterator j = m_ClosedSockets.begin(); j != m_ClosedSockets.end(); ++j)
-        {
-            j->second->m_tsClosureTimeStamp = steady_clock::time_point();
-        }
-
-#if SRT_ENABLE_BONDING
-        for (groups_t::iterator j = m_Groups.begin(); j != m_Groups.end(); ++j)
-        {
-            SRTSOCKET id = j->second->m_GroupID;
-            m_ClosedGroups[id] = j->second;
-        }
-        m_Groups.clear();
-#endif
-    }
-
-    HLOGC(inlog.Debug, log << "GC: GLOBAL EXIT - releasing all CLOSED sockets.");
-    while (true)
-    {
-        checkBrokenSockets();
-
-        m_GlobControlLock.lock();
-        bool empty = m_ClosedSockets.empty();
-        size_t remmuxer = m_mMultiplexer.size();
-#if HVU_ENABLE_HEAVY_LOGGING
-        ostringstream om;
-        if (remmuxer)
-        {
-            om << "[";
-            for (map<int, CMultiplexer>::iterator i = m_mMultiplexer.begin(); i != m_mMultiplexer.end(); ++i)
-                om << " " << i->first;
-            om << " ]";
-
-        }
-#endif
-        m_GlobControlLock.unlock();
-
-        if (empty && remmuxer == 0)
-            break;
-
-
-        HLOGC(inlog.Debug, log << "GC: checkBrokenSockets didn't wipe all sockets or muxers="
-                << remmuxer << om.str() << ", repeating after 0.1s sleep");
-        sync::this_thread::sleep_for(milliseconds_from(100));
-    }
-}
-
-
 SRTRUNSTATUS CUDTUnited::startup()
 {
     ScopedLock gcinit(m_InitLock);
@@ -680,8 +574,15 @@ SRTSTATUS CUDTUnited::cleanup()
 
     ScopedLock gcinit(m_InitLock);
 
-    if (--m_iInstanceCount > 0)
-        return SRT_STATUS_OK;
+    // Excessive calls are ignored. The counter is not decremented below 0,
+    // which may be already the case if the library was initialized lazily
+    // by creating the first socket without calling srt_startup().
+    if (m_iInstanceCount > 0)
+    {
+        --m_iInstanceCount;
+        if (m_iInstanceCount > 0)
+            return SRT_STATUS_OK;
+    }
 
     stopGarbageCollector();
     cleanupAllSockets(false);
@@ -3786,6 +3687,44 @@ void CUDTUnited::checkBrokenSockets()
     HLOGC(smlog.Debug, log << "checkBrokenSockets: after removal: m_ClosedSockets.size()=" << m_ClosedSockets.size());
 }
 
+#if SRT_ENABLE_BONDING
+size_t CUDTUnited::closeEmptyGroups()
+{
+    vector<SRTSOCKET> empty_groups;
+    {
+        // Lock order: m_GlobControlLock -> m_GroupLock (in groupEmpty()).
+        SharedLock glock(m_GlobControlLock);
+        for (groups_t::iterator i = m_Groups.begin(); i != m_Groups.end(); ++i)
+        {
+            if (i->second->groupEmpty())
+                empty_groups.push_back(i->first);
+        }
+    }
+
+    // Close the groups exactly the same way as srt_close() would do it.
+    // This must be done with m_GlobControlLock unlocked because
+    // CUDTGroup::close() locks it, then closes member sockets (none
+    // expected here) and joins the group's TSBPD thread.
+    size_t nclosed = 0;
+    for (vector<SRTSOCKET>::iterator i = empty_groups.begin(); i != empty_groups.end(); ++i)
+    {
+        HLOGC(smlog.Debug, log << "GC: closing empty group $" << *i);
+        try
+        {
+            close(*i, SRT_CLS_CLEANUP);
+            ++nclosed;
+        }
+        catch (const CUDTException& e)
+        {
+            // The group could have been closed by the application in the meantime.
+            HLOGC(smlog.Debug, log << "GC: closing group $" << *i << " failed: " << e.getErrorMessage());
+        }
+    }
+
+    return nclosed;
+}
+#endif
+
 // [[using locked(m_GlobControlLock)]]
 void CUDTUnited::closeLeakyAcceptSockets(CUDTSocket* s)
 {
@@ -4538,12 +4477,28 @@ void* CUDTUnited::garbageCollect(void* p)
         if (self->m_bGCClosing)
         {
             // If GC is requested to close, it means the global cleanup
-            // was requested. But before exiting make sure all sockets
-            // and multiplexers are closed.
+            // was requested. But before exiting make sure all sockets,
+            // groups and multiplexers are closed.
+
+#if SRT_ENABLE_BONDING
+            // All member sockets have been removed from their groups
+            // in checkBrokenSockets() in forced closing mode, so the
+            // groups are expected to become empty and closeable.
+            // If any were closed, repeat the cycle immediately so
+            // that the closed groups can be deleted.
+            if (self->closeEmptyGroups())
+                continue;
+#endif
 
             {
                 SharedLock globlock(self->m_GlobControlLock);
-                if (self->m_Sockets.empty() && self->m_ClosedSockets.empty())
+                bool all_closed = self->m_Sockets.empty() && self->m_ClosedSockets.empty();
+#if SRT_ENABLE_BONDING
+                all_closed = all_closed && self->m_Groups.empty() && self->m_ClosedGroups.empty();
+                HLOGC(smlog.Debug, log << "GC: REQUESTED CLOSE: " << self->m_Groups.size() << " running and "
+                        << self->m_ClosedGroups.size() << " closed groups");
+#endif
+                if (all_closed)
                     break;
 
                 HLOGC(smlog.Debug, log << "GC: REQUESTED CLOSE, DELAYING EXIT - still "

@@ -313,7 +313,8 @@ Currently this function can only return `SRT_STATUS_OK` and a possibility to ret
 
 1. The startup/cleanup calls have an instance counter. If you call
 [`srt_startup`](#srt_startup) multiple times, call `srt_cleanup` the same
-number of times. Only the last call does the actual cleanup.
+number of times. Only the last call does the actual cleanup. Excessive calls
+to `srt_cleanup` (more than calls to `srt_startup`) are ignored.
 
 2. Calling `srt_cleanup` before `main()` returns is strongly recommended,
 as this is the only way how all SRT sockets can be gracefully closed and
