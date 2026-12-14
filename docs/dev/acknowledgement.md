@@ -61,6 +61,69 @@ to `m_tsNextACKTime`. In this case a "lite ACK" is sent (see the use of
 just the ACK number. The "fat ACK" packets (with the complete data defined for
 the `UMSG_ACK`) will be still sent normally according to the timely rules.
 
+## Flow window and the receiver buffer space
+
+The terms used here:
+
+* **Flight**: packets that have been sent, but haven't yet arrived at the
+receiver.
+
+* **Recovery**: packets following the first loss that have arrived at the
+receiver, but are not covered by any ACK.
+
+* **Flow**: all packets sent, but not yet acknowledged: Flight + Recovery. This
+is what `getFlightSpan()` returns on the sender side (the distance between
+`m_iSndLastAck` and `m_iSndCurrSeqNo`). The sender can't distinguish between
+Flight and Recovery, and doesn't have to.
+
+The ACK packet carries the `ACKD_BUFFERLEFT` field, which is the number of
+cells in the receiver buffer free for new packets, counted from the ACK
+sequence number (`CRcvBuffer::getAvailSize()`): the buffer capacity minus
+the number of cells occupied by already acknowledged packets not yet read
+by the application. The sender stores it as `m_iFlowWindowSize` together with
+the ACK sequence in `m_iSndLastAck`, so that:
+
+    m_iSndLastAck + m_iFlowWindowSize == RcvBufferStartSeq + RcvBufferCapacity
+
+that is, the sequence number past the last cell in the receiver buffer. This
+is the same value as the free space past the furthest received packet added
+to the sequence number of that packet, so the sender doesn't need to know
+which packet is the furthest received. A unique (not retransmitted) packet
+can be sent only if `getFlightSpan()` is less than `m_iFlowWindowSize`, which
+is equivalent to the condition that its sequence number is before this edge,
+and this is exactly the condition with which the receiver buffer accepts a
+packet (`CRcvBuffer::insert()`).
+
+The start of the receiver buffer never moves backwards, so when this value
+gets outdated, the real edge can only be further than the one that the sender
+knows: the sender can be blocked too early, but never allowed to send a packet
+that the receiver would have to discard. To preserve this edge, every
+operation on the sender side that moves `m_iSndLastAck` without receiving the
+`ACKD_BUFFERLEFT` value must decrease `m_iFlowWindowSize` by the same number
+of packets. This happens with a lite ACK and when the sender drops packets
+that are too late to send (`sndDropTooLate()`).
+
+There's one exception from this rule: if the sender drops all packets that it
+has sent so far, and the edge doesn't allow it to send anything more, nothing
+would reach the receiver that would make it send the next ACK. The receiver
+also can't skip the dropped packets without receiving a newer packet (it learns
+about the drop from the response to the loss report). In this case the flow
+window is extended by the number of dropped packets, so that the receiver gets
+newer packets and either accepts them, if the edge known by the sender was
+outdated, or detects that it can't follow the sender.
+
+Retransmitted packets are never blocked by the flow window: they occupy the
+cells that were already counted in the edge.
+
+When the receiver reports `ACKD_BUFFERLEFT` equal to 0, the sender might
+become blocked with nothing in flight and so nothing would trigger the next
+ACK at the receiver side, as the ACK sequence doesn't change. Therefore when
+the receiver buffer has space again, the receiver sends a full ACK even if the
+ACK sequence didn't change and was already confirmed by ACKACK. This ACK is
+repeated (not more often than once per `SRTT + 4*RTTVar`) until the ACKACK for
+it, or for any later ACK, is received, as if this ACK was lost, the sender
+would remain blocked forever.
+
 
 ## ACK and groups
 

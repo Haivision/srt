@@ -688,6 +688,9 @@ public: // internal API
     }
 
     /// Returns the number of packets in flight (sent, but not yet acknowledged).
+    /// Note that this includes also packets that have arrived at the receiver
+    /// after a loss, but are not yet acknowledged (see "Flow window and the
+    /// receiver buffer space" in docs/dev/acknowledgement.md).
     /// @returns The number of packets in flight belonging to the interval [0; ...)
     SRT_TSA_NEEDS_LOCKED(m_RecvAckLock)
     int32_t getFlightSpan() const
@@ -1420,7 +1423,9 @@ private: // Receiving related data
     int32_t m_iAckJournal;                       // Last ACK sequence number
     sync::atomic<int32_t> m_iRcvCurrSeqNo;       // (RCV) Largest received sequence number. RcvQTh, TSBPDTh.
     int32_t m_iRcvCurrPhySeqNo;                  // Same as m_iRcvCurrSeqNo, but physical only (disregarding a filter)
-    bool m_bBufferWasFull;                        // Indicate that RX buffer was full last time a ack was sent
+    bool m_bBufferWasFull;                        // RX buffer was reported full and the sender didn't yet confirm a later report of free space
+    int32_t m_iBufferUnblockAckJournal;          // Journal of the first ACK reporting free space after full (SRT_SEQNO_NONE if not sent yet)
+    time_point m_tsBufferUnblockAckTime;         // Time when the last ACK reporting free space after full was sent
     int32_t m_iPeerISN;                          // Initial Sequence Number of the peer side
 
     uint32_t m_uPeerSrtVersion;
