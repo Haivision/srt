@@ -539,6 +539,34 @@ void CUDTUnited::cleanupAllSockets(bool fork_child)
     m_mMultiplexer.clear();
 }
 
+#if SRT_ENABLE_ATFORK_LEAK
+// To be called in the forked-off process only. All SRT objects inherited from
+// the parent process are given up without being destroyed: any of them might
+// have been in the middle of being modified at the time of fork() by a thread
+// that doesn't exist in the child process, so even destroying them is unsafe.
+// They will be leaked once the CUDTUnited object is reinitialized in place
+// (see CUDT::cleanupAtFork()). Only the system resources are closed that would
+// otherwise keep the parent's UDP ports bound and its system polls referred.
+void CUDTUnited::abandonAtFork()
+{
+    // Multiplexers are added or removed only under the exclusive lock. If none
+    // was held at the time of fork(), the container is consistent; otherwise
+    // the UDP sockets are leaked as well.
+    if (tryLockSharedAtFork(m_GlobControlLock))
+    {
+        for (map<int, CMultiplexer>::iterator i = m_mMultiplexer.begin(); i != m_mMultiplexer.end(); ++i)
+        {
+            CChannel* ch = i->second.channel();
+            if (ch)
+                ch->close(); // Only closes the descriptor; never shuts down the parent's socket.
+        }
+        m_GlobControlLock.unlock_shared();
+    }
+
+    m_EPoll.closeSysPollsAtFork();
+}
+#endif
+
 SRTRUNSTATUS CUDTUnited::startup()
 {
     ScopedLock gcinit(m_InitLock);
@@ -551,7 +579,12 @@ SRTRUNSTATUS CUDTUnited::startup()
 
 int CUDTUnited::cleanupAtFork()
 {
+#if SRT_ENABLE_ATFORK_LEAK
+    abandonAtFork();
+#else
     cleanupAllSockets(true);
+    m_EPoll.closeSysPollsAtFork();
+#endif
     resetThread(&m_GCThread);
     resetCond(m_GCStopCond);
     m_GCStopLock.unlock();
@@ -4553,6 +4586,11 @@ SRTSTATUS CUDT::cleanup()
 
 int CUDT::cleanupAtFork()
 {
+    // Locks of global objects might have been held at the time of fork()
+    // by threads that don't exist in the child process.
+    logger_config().reset_lock_at_fork();
+    CGlobEvent::resetAtFork();
+
     CUDTUnited &context = uglobal();
     context.cleanupAtFork();
     new (&context) CUDTUnited();

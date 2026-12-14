@@ -341,10 +341,18 @@ Note that the sockets are then not closed gracefully, so if this matters, call
 unloading the DLL.
 
 2. After `fork()`, only the calling thread exists in the child process, so
-the SRT internal state may be left half-updated. SRT therefore does the same
-forced cleanup in the child process: all sockets inherited from the parent are
-deleted without graceful closing. If your application uses `fork()`, it is
-strongly recommended that you call it before creating any SRT socket.
+the SRT internal state may be left half-updated. SRT therefore reinitializes
+itself in the child process, and the sockets inherited from the parent cannot
+be used there (new sockets can be created normally). By default the inherited
+SRT objects are deleted in the child, which is safe only if SRT was idle at the
+moment of `fork()` (no connected sockets, no transmission, no other thread
+inside an SRT function). If you need to call `fork()` at any time, build SRT
+with [`ENABLE_ATFORK_LEAK`](../build/build-options.md#enable_atfork_leak),
+which makes the child abandon these objects instead (with a one-time memory
+leak). See that option's description for the exact conditions. If the child
+process is only meant to start another program, prefer `posix_spawn()` (or
+`vfork()` immediately followed by `exec*()`): these do not run the SRT fork
+handler and can be used at any time.
 
 
 [:arrow_up: &nbsp; Back to List of Functions & Structures](#srt-api-functions)

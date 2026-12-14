@@ -72,6 +72,7 @@ Option details are given further below.
 | [`CMAKE_INSTALL_PREFIX`](#cmake_install_prefix)              | 1.3.0 | `STRING`  | OFF        | Standard CMake variable that establishes the root directory for installation, inside of which a GNU/POSIX compatible directory layout will be used.  |
 | [`ENABLE_AEAD`](#enable_aead)                                | 1.5.2 | `BOOL`    | ON         | Enables AEAD preview API (encryption with integrity check).                                                                                          |
 | [`ENABLE_APPS`](#enable_apps)                                | 1.3.3 | `BOOL`    | ON         | Enables compiling sample applications (`srt-live-transmit`, etc.).                                                                                   |
+| [`ENABLE_ATFORK_LEAK`](#enable_atfork_leak)                  | 1.6.0 | `BOOL`    | OFF        | Makes `fork()` safe at any time by abandoning (leaking) the SRT objects in the child process instead of deleting them.                              |
 | [`ENABLE_BONDING`](#enable_bonding)                          | 1.5.0 | `BOOL`    | ON         | Enables the [Connection Bonding](../features/bonding-quick-start.md) feature.                                                                        |
 | [`ENABLE_CLANG_TSA`](#enable_clang_tsa)                      | 1.5.0 | `BOOL`    | OFF        | Enables compiling mode handled by Clang compiler using compile-time static Thread Safety Analysis                                                    |
 | [`ENABLE_CLOEXEC`](#enable_cloexec)                          | 1.5.0 | `BOOL`    | ON         | Enables the use of `*_CLOEXEC` flags on system resources (system sockets and polling ids)                                                            |
@@ -238,6 +239,92 @@ as the crypto provider: build option `USE_ENCLIB` set to `openssl-evp` or `botan
 **`--enable-apps`** (default: ON)
 
 Enables compiling user applications.
+
+
+[:arrow_up: &nbsp; Back to List of Build Options](#list-of-build-options)
+
+
+#### ENABLE_ATFORK_LEAK
+**`--enable-atfork-leak`** (default: OFF)
+
+Controls what SRT does in the child process after `fork()`. This option has
+effect only on platforms that provide `pthread_atfork()` (POSIX systems); on
+other platforms it is ignored with a warning.
+
+After `fork()` only the thread that called it exists in the child process. All
+SRT internal threads (garbage collector, sender and receiver queue workers,
+TSBPD threads, etc.) are gone, and any data they were modifying at the moment
+of the fork may be left half-updated, while the mutexes they held stay locked
+forever. SRT registers a `pthread_atfork()` handler that reinitializes the
+library in the child process, so that the child can use SRT normally (create
+new sockets, connect, etc.). The SRT sockets inherited from the parent are
+never usable in the child process, regardless of this option. The parent
+process is not affected in any way.
+
+**With this option disabled (default)** the child process deletes all SRT
+objects inherited from the parent (sockets, groups, buffers, queues). This is
+safe only if the SRT state was idle at the moment of `fork()`. The application
+must therefore ensure that the following conditions are met when it calls
+`fork()`:
+
+1. No other thread is inside any SRT API function, including blocking ones,
+such as `srt_epoll_wait`, `srt_accept`, `srt_connect` or `srt_recv*`.
+
+2. No SRT socket is connected or in the process of connecting (including
+non-blocking and rendezvous connections), and no socket was accepted from
+a listener. In particular, `fork()` must not be called while a transmission
+is in progress, and no socket group may contain any member sockets.
+
+3. Sockets that were connected before and have been closed must be already
+deleted by the garbage collector. This takes a few seconds after `srt_close`.
+
+Allowed are: sockets that are only created (with possibly some options set),
+sockets that are bound, a listening socket with no pending or accepted
+connections (although when the listener socket is bound, it's already a risk
+that some application would attempt to connect to it at any time), epoll
+containers, and socket groups without members.
+
+If these conditions are not met, the child process may crash (for example
+because of a double free or a destroyed running thread object) or hang
+forever inside the `fork()` call.
+
+**With this option enabled** the child process does not delete any SRT objects
+inherited from the parent; they are abandoned instead (as is the case for
+Windows DLL unloading at process exit). In the child process SRT only closes
+the system file descriptors of the UDP sockets and system poll objects (so that
+the child does not hold the ports bound by the parent) and starts from a clean
+state. This makes `fork()` safe to call at any time, also during transmission,
+at the cost of:
+
+* a one-time memory leak in the child process, proportional to the amount of
+SRT resources in use by the parent at the moment of `fork()` (sockets, buffers,
+groups);
+
+* if an internal lock was held by another thread at the moment of `fork()`, the
+system file descriptors of the UDP sockets or system poll objects may be also
+left open in the child process (they are closed anyway on `exec*()` if
+[`ENABLE_CLOEXEC`](#enable_cloexec) is ON).
+
+**Starting another program.** If the child process is only going to call
+`exec*()`, the memory it leaks or deletes is irrelevant: `exec*()` replaces the
+whole address space of the process, so it is all released. The only resources
+that may survive `exec*()` are file descriptors, and SRT creates them with the
+close-on-exec flag if [`ENABLE_CLOEXEC`](#enable_cloexec) is ON (default). The
+child must not call any SRT function before `exec*()`.
+
+Still, `fork()` runs the SRT `pthread_atfork()` handler in the child, which
+reinitializes SRT there (including starting an internal thread) only to have
+it discarded by `exec*()`. In the default mode, the restrictions above apply
+to this `fork()` as well. To start another program, it is therefore cleaner
+and safer to use `posix_spawn()` (or `vfork()` immediately followed by
+`exec*()`): these do not run the `pthread_atfork()` handlers (in glibc since
+version 2.24 for `posix_spawn()`) and do not copy the SRT state, so they can be
+used at any time, regardless of this option. Note that with `vfork()` the child
+may do nothing other than call `exec*()` or `_exit()`.
+
+The example program in `examples/fork-test` (built with
+`-DENABLE_EXAMPLES=ON`) can be used to check the behavior of `fork()` in
+various situations.
 
 
 [:arrow_up: &nbsp; Back to List of Build Options](#list-of-build-options)

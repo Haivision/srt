@@ -952,6 +952,25 @@ void CEPoll::release(const int eid)
    m_mPolls.erase(i);
 }
 
+void CEPoll::closeSysPollsAtFork()
+{
+#ifdef LINUX
+    // Only the epoll descriptors are inherited by the child process. The kqueue
+    // descriptors are not, so on BSD/macOS these numbers could already refer
+    // to unrelated descriptors. If the lock was held by another thread at the
+    // time of fork(), the container might be inconsistent; leak them then.
+    if (!m_EPollLock.try_lock())
+        return;
+
+    for (map<int, CEPollDesc>::iterator i = m_mPolls.begin(); i != m_mPolls.end(); ++i)
+    {
+        if (i->second.m_iLocalID != -1)
+            closeSysPoll(i->second.m_iLocalID);
+    }
+    m_EPollLock.unlock();
+#endif
+}
+
 
 int CEPoll::update_events(const SRTSOCKET& uid, set<int>& eids, const int events, const bool enable)
 {

@@ -45,6 +45,7 @@ set cmake_options {
     enable-monotonic-clock "Enforced clock_gettime with monotonic clock on GC CV /temporary fix for #729/ (default: OFF)"
     enable-stdc++-sync "Use standard C++11 chrono/threads instead of pthread wrapper (default: OFF, on Windows: ON)"
     enable-cloexec "Enable setting SOCK_CLOEXEC on a socket (default: ON)"
+    enable-atfork-leak "Abandon (leak) SRT objects in the child after fork() instead of deleting them (default: OFF)"
     use-mutex-atomic "Use mutex to implement atomics (alias: --with-atomic=sync-mutex) (default: OFF)"
 	enable-wsa-init  "Enable calls of WSAStartup/WSACleanup automatically (Windows only) (default: ON)"
 
