@@ -586,9 +586,9 @@ Gets the current status of the socket. Possible states are:
 | <a name="SRTS_INIT">`SRTS_INIT`</a>             | Created, but not bound.                                           |
 | <a name="SRTS_OPENED">`SRTS_OPENED`</a>         | Created and bound, but not in use yet.                            |
 | <a name="SRTS_LISTENING">`SRTS_LISTENING`</a>   | Socket is in listening state.                                     |
-| <a name="SRTS_CONNECTING">`SRTS_CONNECTING`</a> | The connect operation was initiated, but not yet finished. This may also mean that it has timed out; <br/> you can only know that after getting a socket error report from [`srt_epoll_wait`](#srt_epoll_wait). In blocking mode <br/> it's not possible because [`srt_connect`](#srt_connect) does not return until the socket is connected or failed due <br/> to timeout or interrupted call.  |
+| <a name="SRTS_CONNECTING">`SRTS_CONNECTING`</a> | The connect operation was initiated, but not yet finished. In blocking mode it's not possible to observe <br/> this state because [`srt_connect`](#srt_connect) does not return until the socket is connected or failed due <br/> to timeout or interrupted call.  |
 | <a name="SRTS_CONNECTED">`SRTS_CONNECTED`</a>   | The socket is connected and ready for transmission.               |
-| <a name="SRTS_BROKEN">`SRTS_BROKEN`</a>         | The socket was connected, but the connection was broken.          |
+| <a name="SRTS_BROKEN">`SRTS_BROKEN`</a>         | The socket was connected, but the connection was broken, or a connection attempt in non-blocking <br/> mode has failed (rejected or timed out; see [`srt_getrejectreason`](#srt_getrejectreason)). |
 | <a name="SRTS_CLOSING">`SRTS_CLOSING`</a>       | The socket may still be open and active, but closing is requested, so no further operations will <br/> be accepted (active operations will be completed before closing) |
 | <a name="SRTS_CLOSED">`SRTS_CLOSED`</a>         | The socket has been closed, but not yet removed by the GC thread. |
 | <a name="SRTS_NONEXIST">`SRTS_NONEXIST`</a>     | The specified number does not correspond to a valid socket.       |
@@ -1086,8 +1086,11 @@ errors are "late" failures and can only be reported in blocking mode.
 
 In non-blocking mode, a successful connection can be recognized by the
 `SRT_EPOLL_OUT` epoll event flag and a "late" failure by the `SRT_EPOLL_ERR`
-flag. Note that the socket state in the case of a failed connection remains
-`SRTS_CONNECTING` in that case.
+flag. Note that the socket state in the case of a failed connection is
+`SRTS_BROKEN` in non-blocking mode, so the socket can't be used for connecting
+again and should be closed. In blocking mode the socket state after a failed
+connection returns to `SRTS_OPENED`, but it is still recommended to not reuse
+it for further connections.
 
 In the case of "late" failures you can additionally call
 [`srt_getrejectreason`](#srt_getrejectreason) to get detailed error
@@ -1215,7 +1218,8 @@ It is guaranteed to be called when a socket is in non-blocking mode, or when you
 use a group.
 
 Note the callback must be set before starting the connection procedure,
-i.e. before `srt_connect`, `srt_connect_bind`, etc. is called.
+i.e. before `srt_connect`, `srt_connect_bind`, etc. is called. The callback
+is called at most once per failed connection attempt of a socket.
 
 This function is mainly intended to be used with group connections. Note that even
 if you use a group connection in blocking mode, after the group is considered

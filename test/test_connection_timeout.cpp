@@ -157,6 +157,11 @@ TEST_F(TestConnectionTimeout, Nonblocking) {
         EXPECT_EQ(write[0], client_sock);
     }
 
+    // A failed non-blocking connection is reported as broken,
+    // and the reason remains available until the socket is closed.
+    EXPECT_EQ(srt_getsockstate(client_sock), SRTS_BROKEN);
+    EXPECT_EQ(srt_getrejectreason(client_sock), SRT_REJ_TIMEOUT);
+
     EXPECT_EQ(srt_epoll_remove_usock(pollid, client_sock), SRT_STATUS_OK);
     EXPECT_EQ(srt_close(client_sock), SRT_STATUS_OK);
     (void)srt_epoll_release(pollid);
