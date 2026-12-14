@@ -280,7 +280,9 @@ deleted by the garbage collector. This takes a few seconds after `srt_close`.
 
 Allowed are: sockets that are only created (with possibly some options set),
 sockets that are bound, a listening socket with no pending or accepted
-connections, epoll containers, and socket groups without members.
+connections (although when the listener socket is bound, it's already a risk
+that some application would attempt to connect to it at any time), epoll
+containers, and socket groups without members.
 
 If these conditions are not met, the child process may crash (for example
 because of a double free or a destroyed running thread object) or hang
