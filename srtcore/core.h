@@ -1768,6 +1768,7 @@ private: // Timers functions
     void checkTimers();
     int checkACKTimer (const time_point& currtime);
     int checkNAKTimer(const time_point& currtime);
+    void updateNAKInterval(const time_point& currtime, int loss_length);
     bool checkExpTimer (const time_point& currtime, int check_reason);  // returns true if the connection is expired
     void checkBlindRexmitTimer(const time_point& currtime);
 
