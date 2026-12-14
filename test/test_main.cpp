@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <iterator>
 #include <vector>
+#include <deque>
+#include <chrono>
 #include <sstream>
 #include <thread>
 #include <fstream>
@@ -318,21 +320,68 @@ bool LinkBreaker::start()
     return true;
 }
 
+namespace
+{
+struct DelayedDatagram
+{
+    std::chrono::steady_clock::time_point due;
+    std::vector<char> data;
+};
+}
+
 void LinkBreaker::run()
 {
+    using namespace std::chrono;
+
     sockaddr_any up = CreateAddr("127.0.0.1", m_target_port, AF_INET);
     sockaddr_any cli;
     bool have_cli = false;
     char buf[2048];
+
+    // Delay is constant for a datagram once queued, so FIFO order is preserved.
+    std::deque<DelayedDatagram> to_listener, to_caller;
+
     while (!stop)
     {
+        steady_clock::time_point now = steady_clock::now();
+
+        if (drop)
+        {
+            to_listener.clear();
+            to_caller.clear();
+        }
+
+        while (!to_listener.empty() && to_listener.front().due <= now)
+        {
+            const std::vector<char>& d = to_listener.front().data;
+            ::sendto(m_back, &d[0], (int)d.size(), 0, up.get(), up.size());
+            to_listener.pop_front();
+        }
+
+        while (!to_caller.empty() && to_caller.front().due <= now)
+        {
+            const std::vector<char>& d = to_caller.front().data;
+            if (have_cli)
+                ::sendto(m_front, &d[0], (int)d.size(), 0, cli.get(), cli.size());
+            to_caller.pop_front();
+        }
+
+        microseconds timeout = milliseconds(20);
+        if (!to_listener.empty())
+            timeout = std::min(timeout, duration_cast<microseconds>(to_listener.front().due - now));
+        if (!to_caller.empty())
+            timeout = std::min(timeout, duration_cast<microseconds>(to_caller.front().due - now));
+
         fd_set rs;
         FD_ZERO(&rs);
         FD_SET(m_front, &rs);
         FD_SET(m_back, &rs);
-        timeval tv = {0, 20000};
+        timeval tv = {0, (int)timeout.count()};
         if (::select((int)std::max(m_front, m_back) + 1, &rs, NULL, NULL, &tv) <= 0)
             continue;
+
+        const steady_clock::time_point due = steady_clock::now() + microseconds(delay_us.load());
+
         if (FD_ISSET(m_front, &rs))
         {
             socklen_t clen = sizeof(sockaddr_storage);
@@ -340,13 +389,19 @@ void LinkBreaker::run()
             cli.len = clen;
             have_cli = n > 0;
             if (n > 0 && !drop && (!filter || filter(buf, n, false)))
-                ::sendto(m_back, buf, n, 0, up.get(), up.size());
+            {
+                DelayedDatagram dd = { due, std::vector<char>(buf, buf + n) };
+                to_listener.push_back(dd);
+            }
         }
         if (FD_ISSET(m_back, &rs))
         {
             int n = (int)::recvfrom(m_back, buf, sizeof buf, 0, NULL, NULL);
             if (n > 0 && have_cli && !drop && (!filter || filter(buf, n, true)))
-                ::sendto(m_front, buf, n, 0, cli.get(), cli.size());
+            {
+                DelayedDatagram dd = { due, std::vector<char>(buf, buf + n) };
+                to_caller.push_back(dd);
+            }
         }
     }
 }

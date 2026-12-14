@@ -211,7 +211,12 @@ struct sockaddr_any CreateAddr(const std::string& name, unsigned short port, int
 //    close the sockets. Do it before the SRT sockets are destroyed if the
 //    test must not generate extra traffic.
 // 6. Optionally set breaker.filter before start() to inspect, modify or drop
-//    individual datagrams (return false to drop).
+//    individual datagrams (return false to drop). This can be used, for example,
+//    to simulate random packet loss.
+// 7. Optionally set breaker.delay_us to delay every datagram by this time in
+//    each direction (so the RTT grows by twice this value). It can be changed
+//    at any time; datagrams already queued keep their delay. Datagrams queued
+//    when drop is set are discarded.
 //
 // It relays one caller only (the latest sender to the relay port wins).
 class LinkBreaker
@@ -239,6 +244,7 @@ class LinkBreaker
 
 public:
     std::atomic<bool> drop;  // set to true to discard all traffic
+    std::atomic<int> delay_us; // one-way delay applied in each direction
     std::atomic<bool> stop;  // set by finish()
 
     // Called in the relay thread for every datagram passed in either direction
@@ -247,7 +253,7 @@ public:
     std::function<bool(char* data, int size, bool to_caller)> filter;
 
     LinkBreaker(int relay_port, int target_port)
-        : m_front(0), m_back(0), m_relay_port(relay_port), m_target_port(target_port), drop(false), stop(false)
+        : m_front(0), m_back(0), m_relay_port(relay_port), m_target_port(target_port), drop(false), delay_us(0), stop(false)
     {
     }
 
