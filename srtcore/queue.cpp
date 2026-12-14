@@ -1170,9 +1170,10 @@ void CRcvQueue::updateConnStatus(EReadStatus rst, EConnectStatus cst, const CPac
         // would consult m_iBrokenCounter, which is not set on this path.
         //
         // Note that the socket has already been removed from the rendezvous queue
-        // by CMultiplexer::qualifyToHandleRID() or removeFailedRID(), which is required because the next
-        // CUDT::closeEntity() will no longer do it once the state is not
-        // SSS_CONNECTING, and a stale entry may crash on the next pass.
+        // by CMultiplexer::qualifyToHandleRID() or removeFailedRID(), which is
+        // required because the next CUDT::closeEntity() will no longer do it
+        // once the state is not SSS_CONNECTING, and a stale entry may crash on
+        // the next pass.
         //
         // TODO: maybe lock i->u->m_ConnectionLock?
         i->u->m_State = CUDT::SSS_INIT;

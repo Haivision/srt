@@ -1081,8 +1081,8 @@ In non-blocking mode, a successful connection can be recognized by the
 flag. Note that the socket state in the case of a failed connection is
 `SRTS_BROKEN` in non-blocking mode, so the socket can't be used for connecting
 again and should be closed. In blocking mode the socket state after a failed
-connection returns to `SRTS_OPENED`, so the socket can be reused for another
-connection attempt.
+connection returns to `SRTS_OPENED`, but it is still recommended to not reuse
+it for further connections.
 
 In the case of "late" failures you can additionally call
 [`srt_getrejectreason`](#srt_getrejectreason) to get detailed error
