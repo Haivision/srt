@@ -3,6 +3,7 @@
 #include <chrono>
 #include <string>
 #include <map>
+#include <atomic>
 #include <gtest/gtest.h>
 #include "test_env.h"
 
@@ -316,4 +317,49 @@ TEST_F(ListenerCallback, FauxSyntax)
     EXPECT_EQ(srt_getrejectreason(client_sock), SRT_REJX_UNAUTHORIZED);
 }
 
+static void CountConnectCallback(void* opaq, SRTSOCKET, int, const sockaddr*, int)
+{
+    ++*static_cast<std::atomic<int>*>(opaq);
+}
 
+// A rejected non-blocking caller must be reported as broken immediately
+// after the failure, keep the reject reason until closed, and the failure
+// must be reported exactly once (see issue #3492).
+TEST_F(ListenerCallback, FauxUserNonblocking)
+{
+    string username_spec = "#!::u=haivision";
+
+    ASSERT_NE(srt_setsockflag(client_sock, SRTO_STREAMID, username_spec.c_str(), (int)username_spec.size()), -1);
+
+    const int no = 0;
+    ASSERT_NE(srt_setsockflag(client_sock, SRTO_RCVSYN, &no, sizeof no), -1);
+
+    std::atomic<int> callback_count (0);
+    ASSERT_NE(srt_connect_callback(client_sock, &CountConnectCallback, &callback_count), -1);
+
+    const int eid = srt_epoll_create();
+    ASSERT_GE(eid, 0);
+    const int events = SRT_EPOLL_OUT | SRT_EPOLL_ERR;
+    ASSERT_NE(srt_epoll_add_usock(eid, client_sock, &events), -1);
+
+    ASSERT_NE(srt_connect(client_sock, psa, sizeof sa), SRT_INVALID_SOCK);
+
+    SRT_EPOLL_EVENT ready[2];
+    ASSERT_EQ(srt_epoll_uwait(eid, ready, 2, 3000), 1);
+    EXPECT_EQ(ready[0].fd, client_sock);
+    EXPECT_NE(ready[0].events & SRT_EPOLL_ERR, 0);
+
+    EXPECT_EQ(srt_getsockstate(client_sock), SRTS_BROKEN);
+    EXPECT_EQ(srt_getrejectreason(client_sock), SRT_REJX_FALLBACK);
+
+    // Give the receiver queue enough time for several passes
+    // that could report the failure again.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    EXPECT_EQ(callback_count.load(), 1);
+    EXPECT_EQ(srt_getsockstate(client_sock), SRTS_BROKEN);
+    EXPECT_EQ(srt_getrejectreason(client_sock), SRT_REJX_FALLBACK);
+
+    srt_epoll_release(eid);
+    accept_close.set_value();
+}

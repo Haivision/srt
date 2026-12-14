@@ -4044,7 +4044,6 @@ bool CUDT::processAsyncConnectRequest(EReadStatus         rst,
         LOGC(cnlog.Warn,
              log << CONID() << "processAsyncConnectRequest: REJECT reported from HS processing: "
                  << srt_rejectreason_str(m_RejectReason) << " - not processing further");
-        // m_tsLastReqTime = steady_clock::time_point(); XXX ?
         return false;
     }
     else
