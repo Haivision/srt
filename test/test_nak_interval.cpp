@@ -40,7 +40,7 @@ protected:
     // being the drop_index-th one sent by the caller.
     Result run(int drop_index)
     {
-        LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+        UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
         relay.delay_us = ONE_WAY_DELAY_US;
 
         atomic<bool> have_first(false);

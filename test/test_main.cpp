@@ -304,7 +304,7 @@ sockaddr_any CreateAddr(const std::string& name, unsigned short port, int pref_f
     return result;
 }
 
-bool LinkBreaker::start()
+bool UdpLinkRelay::start()
 {
     sockaddr_any fa = CreateAddr("127.0.0.1", m_relay_port, AF_INET);
     sockaddr_any ba = CreateAddr("127.0.0.1", 0, AF_INET);
@@ -329,7 +329,7 @@ struct DelayedDatagram
 };
 }
 
-void LinkBreaker::run()
+void UdpLinkRelay::run()
 {
     using namespace std::chrono;
 
@@ -406,7 +406,7 @@ void LinkBreaker::run()
     }
 }
 
-void LinkBreaker::finish()
+void UdpLinkRelay::finish()
 {
     stop = true;
     m_thread.join();

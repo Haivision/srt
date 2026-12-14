@@ -628,7 +628,7 @@ TEST_P(TestLostConclusionResponse, Repeated)
     const LostConclusionParam param = GetParam();
 
     std::atomic<int> dropped(0);
-    srt::LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+    srt::UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
     relay.filter = [&](char* data, int size, bool to_caller) {
         if (to_caller && IsConclusionHS(data, size) && dropped < param.ndrop)
         {
@@ -700,7 +700,7 @@ TEST(TestConnectionAPI, ConclusionResponseWithOwnID)
 
     const int LISTEN_PORT = 5000, RELAY_PORT = 5555;
 
-    srt::LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+    srt::UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
     relay.filter = [](char* data, int size, bool to_caller) {
         if (to_caller && IsConclusionHS(data, size))
         {

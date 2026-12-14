@@ -2082,7 +2082,7 @@ TEST(Bonding, JoinRunningGroupSequence)
     ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
     ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
 
-    LinkBreaker breaker(RELAY_PORT, LISTEN_PORT);
+    UdpLinkRelay breaker(RELAY_PORT, LISTEN_PORT);
     ASSERT_TRUE(breaker.start());
 
     atomic<bool> finished {false};
@@ -2183,7 +2183,7 @@ TEST(Bonding, BackupFailoverNoLoss)
     ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
     ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
 
-    srt::LinkBreaker breaker(5572, 5573);
+    srt::UdpLinkRelay breaker(5572, 5573);
     ASSERT_TRUE(breaker.start());
 
     atomic<bool> finished {false};
@@ -2284,7 +2284,7 @@ static void BackupLastLinkReplacedImpl(bool wait_empty, int rport, int dport)
     ASSERT_NE(srt_bind(lsn, lsa.get(), lsa.size()), SRT_ERROR);
     ASSERT_NE(srt_listen(lsn, 5), SRT_ERROR);
 
-    srt::LinkBreaker breaker(rport, dport);
+    srt::UdpLinkRelay breaker(rport, dport);
     ASSERT_TRUE(breaker.start());
 
     atomic<bool> finished {false};
