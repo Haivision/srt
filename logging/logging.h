@@ -578,6 +578,13 @@ public:
         }
     }
 
+    // To be called in the forked-off process only: the lock may have been
+    // held at fork() time by a thread that doesn't exist in the child.
+    void reset_lock_at_fork()
+    {
+        new (&config_lock) HVU_EXT_MUTEX;
+    }
+
     // Final shutdown, called when the module that owns this configuration
     // is being finalized (process exit or unloading of a dynamic library).
     // Releases all dynamically allocated data, but leaves the object in a

@@ -872,6 +872,17 @@ public:
     bool try_lock_shared() SRT_TSA_WILL_TRY_LOCK_SHARED(true);
     void unlock_shared() SRT_TSA_WILL_UNLOCK_SHARED();
 
+    /// To be used in the forked-off process only: same as try_lock_shared(),
+    /// but never blocks, even if the internal mutex was locked at the time
+    /// of fork() by a thread that doesn't exist in the child process.
+    bool try_lock_shared_at_fork() SRT_TSA_WILL_TRY_LOCK_SHARED(true)
+    {
+        if (!m_Mutex.try_lock())
+            return false;
+        m_Mutex.unlock();
+        return try_lock_shared();
+    }
+
     int getReaderCount() const;
 #ifdef SRT_ENABLE_THREAD_DEBUG
     CThread::id exclusive_owner() const { return m_ExclusiveOwner; }
@@ -901,6 +912,18 @@ protected:
 
 inline void setupMutex(SharedMutex&, const char*) {}
 inline void releaseMutex(SharedMutex&) {}
+
+/// To be used in the forked-off process only. Tries to acquire a shared
+/// lock without ever blocking; success means that no thread was holding
+/// this lock exclusively at the time of fork().
+inline bool tryLockSharedAtFork(SharedMutex& m) SRT_TSA_WILL_TRY_LOCK_SHARED(true, m)
+{
+#if defined(SRT_ENABLE_STDCXX_SHARED_MUTEX)
+    return m.try_lock_shared();
+#else
+    return m.try_lock_shared_at_fork();
+#endif
+}
 
 /// A version of std::scoped_lock<std::shared_mutex> (or lock_guard for C++11).
 /// We could have used the srt::sync::ScopedLock making it a template-based class.
@@ -1293,6 +1316,10 @@ public:
     /// Waits for the event to be triggered with 10ms timeout.
     /// Simply calls wait_for().
     static bool waitForEvent();
+
+    /// To be used in the forked-off process only: reinitializes the
+    /// global event's mutex and condition.
+    static void resetAtFork();
 };
 
 inline void resetThread(CThread* th) { (void)new (th) CThread; }

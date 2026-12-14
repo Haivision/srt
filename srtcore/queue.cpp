@@ -616,6 +616,7 @@ void CSndQueue::resetAtFork()
 {
     resetThread(&m_WorkerThread);
     m_SendOrderList.resetAtFork();
+    m_Scheduler.resetAtFork();
 }
 
 void CSndQueue::stop()
@@ -1141,6 +1142,13 @@ void CRcvQueue::updateConnStatus(EReadStatus rst, EConnectStatus cst, const CPac
         }
     }
 
+    // Withdraw the failed sockets from the connection pending queue before
+    // reporting the failure, so that they are reported exactly once. Sockets
+    // that failed due to TTL expiry have been already removed by
+    // qualifyToHandleRID(), but those that got rejected by
+    // processAsyncConnectRequest() are still there.
+    m_parent->removeFailedRID(toRemove);
+
     // NOTE: it is "believed" here that all CUDT objects will not be
     // deleted in the meantime. This is based on a statement that at worst
     // they have been "just" declared failed and it will pass at least 1s until
@@ -1163,9 +1171,10 @@ void CRcvQueue::updateConnStatus(EReadStatus rst, EConnectStatus cst, const CPac
         // would consult m_iBrokenCounter, which is not set on this path.
         //
         // Note that the socket has already been removed from the rendezvous queue
-        // by CMultiplexer::qualifyToHandleRID(), which is required because the next
-        // CUDT::closeEntity() will no longer do it once the state is not
-        // SSS_CONNECTING, and a stale entry may crash on the next pass.
+        // by CMultiplexer::qualifyToHandleRID() or removeFailedRID(), which is
+        // required because the next CUDT::closeEntity() will no longer do it
+        // once the state is not SSS_CONNECTING, and a stale entry may crash on
+        // the next pass.
         //
         // TODO: maybe lock i->u->m_ConnectionLock?
         i->u->m_State = CUDT::SSS_INIT;
@@ -1186,22 +1195,20 @@ void CRcvQueue::updateConnStatus(EReadStatus rst, EConnectStatus cst, const CPac
 
         i->u->completeBrokenConnectionDependencies(i->errorcode);
     }
-
-    m_parent->resetExpiredRID(toRemove);
 }
 
-void CMultiplexer::resetExpiredRID(const std::vector<LinkStatusInfo>& toRemove)
+void CMultiplexer::removeFailedRID(const std::vector<LinkStatusInfo>& toRemove)
 {
-    // Now, additionally for every failed link reset the TTL so that
-    // they are set expired right now.
     ScopedLock vg(m_SocketsLock);
-    for (list<CRL>::iterator i = m_lRendezvousID.begin(); i != m_lRendezvousID.end(); ++i)
+    for (list<CRL>::iterator i = m_lRendezvousID.begin(), i_next = i; i != m_lRendezvousID.end(); i = i_next)
     {
+        ++i_next;
         if (find_if(toRemove.begin(), toRemove.end(), LinkStatusInfo::HasID(i->m_iID)) != toRemove.end())
         {
             LOGC(cnlog.Error, log << FUNID() << ": processAsyncConnectRequest FAILED on @" << i->m_iID
-                                  << ". Setting TTL as EXPIRED.");
-            i->m_tsTTL = steady_clock::time_point(); // Make it expire right now, will be picked up at the next iteration
+                                  << ". REMOVING from queue.");
+            expirePending(*i->m_it);
+            i_next = m_lRendezvousID.erase(i);
         }
     }
 }
@@ -1236,28 +1243,16 @@ bool CMultiplexer::qualifyToHandleRID(EReadStatus    rst,
         if (tsNow >= i->m_tsTTL)
         {
             HLOGC(cnlog.Debug,
-                  log << "RID: socket @" << i->m_iID
-                      << " removed - EXPIRED ("
-                      // The "enforced on FAILURE" is below when processAsyncConnectRequest failed.
-                      << (is_zero(i->m_tsTTL) ? "enforced on FAILURE" : "passed TTL") << "). WILL REMOVE from queue.");
+                  log << "RID: socket @" << i->m_iID << " removed - EXPIRED (passed TTL). WILL REMOVE from queue.");
 
             // Set appropriate error information, but do not update yet.
             // Exit the lock first. Collect objects to update them later.
             int ccerror = SRT_ECONNREJ;
             if (i->m_pUDT->m_RejectReason == SRT_REJ_UNKNOWN)
             {
-                if (!is_zero(i->m_tsTTL))
-                {
-                    // Timer expired, set TIMEOUT forcefully
-                    i->m_pUDT->m_RejectReason = SRT_REJ_TIMEOUT;
-                    ccerror                   = SRT_ENOSERVER;
-                }
-                else
-                {
-                    // In case of unknown reason, rejection should at least
-                    // suggest error on the peer
-                    i->m_pUDT->m_RejectReason = SRT_REJ_PEER;
-                }
+                // Timer expired, set TIMEOUT forcefully
+                i->m_pUDT->m_RejectReason = SRT_REJ_TIMEOUT;
+                ccerror                   = SRT_ENOSERVER;
             }
 
             // The call to completeBrokenConnectionDependencies() cannot happen here
@@ -1450,6 +1445,7 @@ CRcvQueue::~CRcvQueue()
 void srt::CRcvQueue::resetAtFork()
 {
     resetThread(&m_WorkerThread);
+    resetMutex(&m_BufferLock);
     resetCond(m_BufferCond);
 }
 
@@ -1968,8 +1964,8 @@ CUDT* CRcvQueue::getListener()
 
 // XXX NOTE: TSan reports here false positive against the call
 // to locateSocket in CUDTUnited::newConnection. This here will apply
-// exclusive lock on m_pListener, while keeping shared lock on
-// CUDTUnited::m_GlobControlLock in CUDTUnited::closeAllSockets.
+// exclusive lock on m_pListener, while the caller may keep a lock on
+// CUDTUnited::m_GlobControlLock (see CUDTSocket::breakSocket_LOCKED).
 // As the other thread locks both as shared, this is no deadlock risk.
 bool CRcvQueue::removeListener(CUDT* u)
 {

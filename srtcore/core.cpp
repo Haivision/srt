@@ -4045,7 +4045,6 @@ bool CUDT::processAsyncConnectRequest(EReadStatus         rst,
         LOGC(cnlog.Warn,
              log << CONID() << "processAsyncConnectRequest: REJECT reported from HS processing: "
                  << srt_rejectreason_str(m_RejectReason) << " - not processing further");
-        // m_tsLastReqTime = steady_clock::time_point(); XXX ?
         return false;
     }
     else
@@ -6382,6 +6381,7 @@ SRT_REJECT_REASON CUDT::setupCC()
     m_tsLastRspTime.store(currtime); // [TSA] initial
     m_tsNextACKTime.store(currtime + m_tdACKInterval);
     m_tsNextNAKTime.store(currtime + m_tdNAKInterval);
+    updateNAKInterval(currtime, 0);
     m_tsLastRspAckTime = currtime;
     m_LastSend.collect(currtime);
 
@@ -8508,20 +8508,7 @@ void CUDT::sendCtrl(UDTMessageType pkttype, const int32_t* lparam, void* rparam,
             }
         }
 
-        // update next NAK time, which should wait enough time for the retansmission, but not too long
-        m_tdNAKInterval = microseconds_from(m_iSRTT + 4 * m_iRTTVar);
-
-        // Fix the NAKreport period according to the congctl
-        m_tdNAKInterval =
-            microseconds_from(m_CongCtl->updateNAKInterval(count_microseconds(m_tdNAKInterval),
-                                                                      m_RcvTimeWindow.getPktRcvSpeed(),
-                                                                      m_pRcvLossList->getLossLength()));
-
-        // This is necessary because a congctl need not wish to define
-        // its own minimum interval, in which case the default one is used.
-        if (m_tdNAKInterval < m_tdMinNakInterval)
-            m_tdNAKInterval = m_tdMinNakInterval;
-
+        updateNAKInterval(steady_clock::now(), m_pRcvLossList->getLossLength());
         break;
     }
 
@@ -9376,6 +9363,15 @@ bool CUDT::processCtrlAckAck(const CPacket& ctrlpkt, const time_point& tsArrival
         m_iSRTT               = rtt;
         m_iRTTVar             = rtt / 2;
         m_bIsFirstRTTReceived = true;
+
+        // The NAK interval is otherwise only updated when a loss report is
+        // sent, so without this it would keep the initial estimate until then.
+        int loss_len;
+        {
+            ScopedLock lock(m_RcvLossLock);
+            loss_len = m_pRcvLossList->getLossLength();
+        }
+        updateNAKInterval(tsArrival, loss_len);
     }
 
 #if SRT_DEBUG_RTT
@@ -12982,6 +12978,41 @@ int CUDT::checkACKTimer(const steady_clock::time_point &currtime)
     }
 
     return because_decision;
+}
+
+void CUDT::updateNAKInterval(const steady_clock::time_point& currtime, int loss_length)
+{
+    // Wait enough time for the retransmission, but not too long.
+    steady_clock::duration interval = microseconds_from(m_iSRTT + 4 * m_iRTTVar);
+
+    // Fix the NAKreport period according to the congctl
+    interval = microseconds_from(m_CongCtl->updateNAKInterval(count_microseconds(interval),
+                                                              m_RcvTimeWindow.getPktRcvSpeed(),
+                                                              loss_length));
+
+    // Until the RTT is measured, its initial value may be much higher than the
+    // real one. Don't let the interval exceed a quarter of the latency then, or
+    // a lost NAK or retransmission at the beginning would end up in a drop.
+    if ((m_bTsbPd || m_bGroupTsbPd) && !m_bIsFirstRTTReceived)
+    {
+        const steady_clock::duration latency_cap = milliseconds_from(m_iTsbPdDelay_ms / 4);
+        if (interval > latency_cap)
+            interval = latency_cap;
+    }
+
+    // This is necessary because a congctl need not wish to define
+    // its own minimum interval, in which case the default one is used.
+    if (interval < m_tdMinNakInterval)
+        interval = m_tdMinNakInterval;
+
+    m_tdNAKInterval = interval;
+
+    // The next NAK time might have been scheduled with a longer interval.
+    // Only bring it closer: postponing it would delay the periodic report
+    // for the losses that are already in the loss list.
+    const steady_clock::time_point next_nak_time = currtime + interval;
+    if (m_tsNextNAKTime.load() > next_nak_time)
+        m_tsNextNAKTime.store(next_nak_time);
 }
 
 int CUDT::checkNAKTimer(const steady_clock::time_point& currtime)

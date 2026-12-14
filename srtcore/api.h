@@ -602,8 +602,11 @@ private:
     // of fork handler and hence only one thread is active.
     SRT_TSA_DISABLED
     void cleanupAllSockets(bool fork_child);
-    void closeAllSockets();
     bool abandonAtProcessExit();
+
+    // Part of the fork handler (see cleanupAtFork()).
+    SRT_TSA_DISABLED
+    void abandonAtFork();
 
 private:
 
@@ -663,6 +666,13 @@ private:
 #endif
 
     void checkBrokenSockets();
+
+#if SRT_ENABLE_BONDING
+    // Closes all groups that have no members. Used by GC
+    // when closing. Returns the number of closed groups.
+    SRT_TSA_NEEDS_NONLOCKED(m_GlobControlLock)
+    size_t closeEmptyGroups();
+#endif
 
     // Attempts to remove the socket that is already closed.
     // Returns non-null multiplexer if this multiplexer was

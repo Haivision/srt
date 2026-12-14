@@ -195,27 +195,33 @@ public:
 
 struct sockaddr_any CreateAddr(const std::string& name, unsigned short port, int pref_family);
 
-// A UDP relay that can cut a link on demand, to simulate a link that goes
-// silent without being closed (as opposed to srt_close() on a socket).
+// A UDP relay between two local ports that can cut, filter or delay the
+// traffic. Cutting simulates a link that goes silent without being closed
+// (as opposed to srt_close() on a socket).
 //
 // How to use:
-// 1. Create the relay: LinkBreaker breaker(relay_port, listener_port);
+// 1. Create the relay: UdpLinkRelay relay(relay_port, listener_port);
 //    It forwards datagrams between 127.0.0.1:relay_port and 127.0.0.1:listener_port.
-// 2. Call breaker.start() (check the result). This binds the ports and spawns
+// 2. Call relay.start() (check the result). This binds the ports and spawns
 //    the forwarding thread.
 // 3. Have the SRT caller connect to 127.0.0.1:relay_port instead of the
 //    listener's port. The listener binds to listener_port as usual. The relay
 //    remembers the caller's address from the last datagram it received.
-// 4. Set breaker.drop = true to discard all traffic in both directions (the
+// 4. Set relay.drop = true to discard all traffic in both directions (the
 //    link looks dead to both peers); set it back to false to restore it.
-// 5. Call breaker.finish() at the end of the test to stop the thread and
+// 5. Call relay.finish() at the end of the test to stop the thread and
 //    close the sockets. Do it before the SRT sockets are destroyed if the
 //    test must not generate extra traffic.
-// 6. Optionally set breaker.filter before start() to inspect, modify or drop
-//    individual datagrams (return false to drop).
+// 6. Optionally set relay.filter before start() to inspect, modify or drop
+//    individual datagrams (return false to drop). This can be used, for example,
+//    to simulate random packet loss.
+// 7. Optionally set relay.delay_us to delay every datagram by this time in
+//    each direction (so the RTT grows by twice this value). It can be changed
+//    at any time; datagrams already queued keep their delay. Datagrams queued
+//    when drop is set are discarded.
 //
 // It relays one caller only (the latest sender to the relay port wins).
-class LinkBreaker
+class UdpLinkRelay
 {
 #ifdef _WIN32
     typedef SOCKET sock_t;
@@ -240,6 +246,7 @@ class LinkBreaker
 
 public:
     std::atomic<bool> drop;  // set to true to discard all traffic
+    std::atomic<int> delay_us; // one-way delay applied in each direction
     std::atomic<bool> stop;  // set by finish()
 
     // Called in the relay thread for every datagram passed in either direction
@@ -247,12 +254,12 @@ public:
     // the datagram in place. Return false to drop it.
     std::function<bool(char* data, int size, bool to_caller)> filter;
 
-    LinkBreaker(int relay_port, int target_port)
-        : m_front(0), m_back(0), m_relay_port(relay_port), m_target_port(target_port), drop(false), stop(false)
+    UdpLinkRelay(int relay_port, int target_port)
+        : m_front(0), m_back(0), m_relay_port(relay_port), m_target_port(target_port), drop(false), delay_us(0), stop(false)
     {
     }
 
-    ~LinkBreaker()
+    ~UdpLinkRelay()
     {
         if (m_thread.joinable())
             finish();

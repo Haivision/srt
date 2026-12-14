@@ -819,7 +819,7 @@ TEST(Transmission, LostBufferUnblockAckDoesNotStallSender)
     const int LISTEN_PORT = 5000, RELAY_PORT = 5555;
 
     std::atomic<bool> buffer_was_full(false), unblock_ack_dropped(false);
-    srt::LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+    srt::UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
     relay.filter = [&](char* data, int size, bool to_caller) {
         if (!to_caller)
             return true;
@@ -899,7 +899,7 @@ TEST(Transmission, SenderDropKeepsReceiverBufferEdge)
 
     const int LISTEN_PORT = 5000, RELAY_PORT = 5555;
 
-    srt::LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+    srt::UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
     ASSERT_TRUE(relay.start());
 
     SRTSOCKET listener = srt_create_socket(), caller = srt_create_socket();

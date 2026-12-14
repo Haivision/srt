@@ -469,6 +469,11 @@ public: // for CUDTUnited API
 
    void release(const int eid);
 
+   /// To be used in the forked-off process only: closes the system poll
+   /// descriptors inherited from the parent process, if this can be done
+   /// safely. Never blocks.
+   void closeSysPollsAtFork();
+
 public: // for CUDT to acknowledge IO status
 
    /// Update events available for a UDT socket. At the end this function

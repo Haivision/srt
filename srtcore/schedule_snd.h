@@ -216,6 +216,14 @@ public:
     }
 
     void interrupt();
+
+    // To be used in the forked-off process only (the lock may be held
+    // by a thread nonexistent there and the condition may have waiters).
+    void resetAtFork()
+    {
+        sync::resetMutex(&m_Lock);
+        sync::resetCond(m_TaskReadyCond);
+    }
     void notifyPendingTasks();
 
     bool running()

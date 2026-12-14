@@ -157,6 +157,11 @@ TEST_F(TestConnectionTimeout, Nonblocking) {
         EXPECT_EQ(write[0], client_sock);
     }
 
+    // A failed non-blocking connection is reported as broken,
+    // and the reason remains available until the socket is closed.
+    EXPECT_EQ(srt_getsockstate(client_sock), SRTS_BROKEN);
+    EXPECT_EQ(srt_getrejectreason(client_sock), SRT_REJ_TIMEOUT);
+
     EXPECT_EQ(srt_epoll_remove_usock(pollid, client_sock), SRT_STATUS_OK);
     EXPECT_EQ(srt_close(client_sock), SRT_STATUS_OK);
     (void)srt_epoll_release(pollid);
@@ -546,6 +551,29 @@ TEST(TestConnectionAPI, FastCleanupAfterClose)
     EXPECT_LT(elapsed_ms, 500);
 }
 
+// Excessive srt_cleanup() calls must be ignored, so that they don't break
+// the nested startup/cleanup counting for the next users of the library.
+TEST(TestConnectionAPI, ExcessiveCleanupIgnored)
+{
+    ASSERT_GE(srt_startup(), 0);
+    EXPECT_NE(srt_cleanup(), SRT_ERROR);
+    EXPECT_NE(srt_cleanup(), SRT_ERROR); // excessive
+
+    // Two independent users of the library.
+    ASSERT_GE(srt_startup(), 0);
+    ASSERT_GE(srt_startup(), 0);
+
+    const SRTSOCKET s = srt_create_socket();
+    ASSERT_NE(s, SRT_INVALID_SOCK);
+
+    // The first one leaves; the library must still be running for the other.
+    EXPECT_NE(srt_cleanup(), SRT_ERROR);
+    EXPECT_EQ(srt_getsockstate(s), SRTS_INIT);
+
+    EXPECT_NE(srt_close(s), SRT_ERROR);
+    EXPECT_NE(srt_cleanup(), SRT_ERROR);
+}
+
 // Issue #2771: the CONCLUSION response from the listener side gets lost, so the
 // caller repeats the CONCLUSION request to @0. The accepted socket must respond
 // again with its own ID, regardless of whether the listener socket is still open
@@ -600,7 +628,7 @@ TEST_P(TestLostConclusionResponse, Repeated)
     const LostConclusionParam param = GetParam();
 
     std::atomic<int> dropped(0);
-    srt::LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+    srt::UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
     relay.filter = [&](char* data, int size, bool to_caller) {
         if (to_caller && IsConclusionHS(data, size) && dropped < param.ndrop)
         {
@@ -672,7 +700,7 @@ TEST(TestConnectionAPI, ConclusionResponseWithOwnID)
 
     const int LISTEN_PORT = 5000, RELAY_PORT = 5555;
 
-    srt::LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+    srt::UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
     relay.filter = [](char* data, int size, bool to_caller) {
         if (to_caller && IsConclusionHS(data, size))
         {

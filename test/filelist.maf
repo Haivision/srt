@@ -8,6 +8,7 @@ test_buffer_rcv.cpp
 test_buffer_snd.cpp
 test_common.cpp
 test_connection_timeout.cpp
+test_nak_interval.cpp
 test_control_packets.cpp
 test_crypto.cpp
 test_crypto_bidir.cpp
@@ -30,6 +31,7 @@ test_utilities.cpp
 test_reuseaddr.cpp
 test_socketdata.cpp
 test_snd_rate_estimator.cpp
+test_fork.cpp
 
 # Tests for bonding only - put here!
 

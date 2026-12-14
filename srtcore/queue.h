@@ -1022,7 +1022,8 @@ public:
     /// @return a pointer to CUDT instance retrieved, or NULL if nothing was found.
     CUDT* retrieveRID(const sockaddr_any& addr, SRTSOCKET id) const;
 
-    void resetExpiredRID(const std::vector<LinkStatusInfo>& toRemove);
+    /// Remove the failed sockets from the connection pending queue.
+    void removeFailedRID(const std::vector<LinkStatusInfo>& toRemove);
     void registerCRL(const CRL& setup);
     void removeConnector(const SRTSOCKET& id) { return m_RcvQueue.removeConnector(id); }
     void setReceiver(CUDT* u);

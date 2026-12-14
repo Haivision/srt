@@ -340,6 +340,7 @@ option(ENABLE_CXX_DEPS "Extra library dependencies in srt.pc for the CXX librari
 option(ENABLE_MONOTONIC_CLOCK "Enforced clock_gettime with monotonic clock for getting time with POSIX sync" ON)
 option(ENABLE_STDCXX_SYNC "Use C++11 chrono and threads for timing instead of pthreads" ON)
 option(ENABLE_CLOEXEC "Enable setting various *_CLOEXEC flags on system resources" ON)
+option(ENABLE_ATFORK_LEAK "Abandon (leak) SRT objects in the child after fork() instead of deleting them, which makes fork() safe during transmission" OFF)
 # NOTE: Use USE_MUTEX_ATOMIC and will override the auto-detection of the
 #  Atomic implementation in srtcore/atomic.h.
 option(USE_MUTEX_ATOMIC "Use srt::sync::Mutex to Implement Atomics" OFF)
@@ -755,7 +756,14 @@ if (NOT MICROSOFT AND NOT MINGW)
 	check_symbol_exists(pthread_atfork "pthread.h" HAVE_PTHREAD_ATFORK)
 	if ("${HAVE_PTHREAD_ATFORK}" STREQUAL "1")
 		add_definitions(-DHAVE_PTHREAD_ATFORK=1)
-		string(APPEND FEATURE_REPORT "ATFORK=ON ")
+		if (ENABLE_ATFORK_LEAK)
+			add_definitions(-DSRT_ENABLE_ATFORK_LEAK=1)
+			string(APPEND FEATURE_REPORT "ATFORK=LEAK ")
+		else()
+			string(APPEND FEATURE_REPORT "ATFORK=ON ")
+		endif()
+	elseif (ENABLE_ATFORK_LEAK)
+		message(WARNING "ENABLE_ATFORK_LEAK ignored: pthread_atfork is not available")
 	endif ()
 endif()
 
@@ -1712,6 +1720,11 @@ if (ENABLE_EXAMPLES)
 	endif()
 
 	srt_add_example(testcapi-connect.c)
+
+	if (HAVE_PTHREAD_ATFORK)
+		srt_add_example(fork-test/fork-test.c)
+		target_link_libraries(fork-test ${PTHREAD_LIBRARY})
+	endif()
 endif()
 
 if (ENABLE_UNITTESTS)

@@ -313,7 +313,8 @@ Currently this function can only return `SRT_STATUS_OK` and a possibility to ret
 
 1. The startup/cleanup calls have an instance counter. If you call
 [`srt_startup`](#srt_startup) multiple times, call `srt_cleanup` the same
-number of times. Only the last call does the actual cleanup.
+number of times. Only the last call does the actual cleanup. Excessive calls
+to `srt_cleanup` (more than calls to `srt_startup`) are ignored.
 
 2. Calling `srt_cleanup` before `main()` returns is strongly recommended,
 as this is the only way how all SRT sockets can be gracefully closed and
@@ -340,10 +341,18 @@ Note that the sockets are then not closed gracefully, so if this matters, call
 unloading the DLL.
 
 2. After `fork()`, only the calling thread exists in the child process, so
-the SRT internal state may be left half-updated. SRT therefore does the same
-forced cleanup in the child process: all sockets inherited from the parent are
-deleted without graceful closing. If your application uses `fork()`, it is
-strongly recommended that you call it before creating any SRT socket.
+the SRT internal state may be left half-updated. SRT therefore reinitializes
+itself in the child process, and the sockets inherited from the parent cannot
+be used there (new sockets can be created normally). By default the inherited
+SRT objects are deleted in the child, which is safe only if SRT was idle at the
+moment of `fork()` (no connected sockets, no transmission, no other thread
+inside an SRT function). If you need to call `fork()` at any time, build SRT
+with [`ENABLE_ATFORK_LEAK`](../build/build-options.md#enable_atfork_leak),
+which makes the child abandon these objects instead (with a one-time memory
+leak). See that option's description for the exact conditions. If the child
+process is only meant to start another program, prefer `posix_spawn()` (or
+`vfork()` immediately followed by `exec*()`): these do not run the SRT fork
+handler and can be used at any time.
 
 
 [:arrow_up: &nbsp; Back to List of Functions & Structures](#srt-api-functions)
@@ -577,9 +586,9 @@ Gets the current status of the socket. Possible states are:
 | <a name="SRTS_INIT">`SRTS_INIT`</a>             | Created, but not bound.                                           |
 | <a name="SRTS_OPENED">`SRTS_OPENED`</a>         | Created and bound, but not in use yet.                            |
 | <a name="SRTS_LISTENING">`SRTS_LISTENING`</a>   | Socket is in listening state.                                     |
-| <a name="SRTS_CONNECTING">`SRTS_CONNECTING`</a> | The connect operation was initiated, but not yet finished. This may also mean that it has timed out; <br/> you can only know that after getting a socket error report from [`srt_epoll_wait`](#srt_epoll_wait). In blocking mode <br/> it's not possible because [`srt_connect`](#srt_connect) does not return until the socket is connected or failed due <br/> to timeout or interrupted call.  |
+| <a name="SRTS_CONNECTING">`SRTS_CONNECTING`</a> | The connect operation was initiated, but not yet finished. In blocking mode it's not possible to observe <br/> this state because [`srt_connect`](#srt_connect) does not return until the socket is connected or failed due <br/> to timeout or interrupted call.  |
 | <a name="SRTS_CONNECTED">`SRTS_CONNECTED`</a>   | The socket is connected and ready for transmission.               |
-| <a name="SRTS_BROKEN">`SRTS_BROKEN`</a>         | The socket was connected, but the connection was broken.          |
+| <a name="SRTS_BROKEN">`SRTS_BROKEN`</a>         | The socket was connected, but the connection was broken, or a connection attempt in non-blocking <br/> mode has failed (rejected or timed out; see [`srt_getrejectreason`](#srt_getrejectreason)). |
 | <a name="SRTS_CLOSING">`SRTS_CLOSING`</a>       | The socket may still be open and active, but closing is requested, so no further operations will <br/> be accepted (active operations will be completed before closing) |
 | <a name="SRTS_CLOSED">`SRTS_CLOSED`</a>         | The socket has been closed, but not yet removed by the GC thread. |
 | <a name="SRTS_NONEXIST">`SRTS_NONEXIST`</a>     | The specified number does not correspond to a valid socket.       |
@@ -1077,8 +1086,11 @@ errors are "late" failures and can only be reported in blocking mode.
 
 In non-blocking mode, a successful connection can be recognized by the
 `SRT_EPOLL_OUT` epoll event flag and a "late" failure by the `SRT_EPOLL_ERR`
-flag. Note that the socket state in the case of a failed connection remains
-`SRTS_CONNECTING` in that case.
+flag. Note that the socket state in the case of a failed connection is
+`SRTS_BROKEN` in non-blocking mode, so the socket can't be used for connecting
+again and should be closed. In blocking mode the socket state after a failed
+connection returns to `SRTS_OPENED`, but it is still recommended to not reuse
+it for further connections.
 
 In the case of "late" failures you can additionally call
 [`srt_getrejectreason`](#srt_getrejectreason) to get detailed error
@@ -1206,7 +1218,8 @@ It is guaranteed to be called when a socket is in non-blocking mode, or when you
 use a group.
 
 Note the callback must be set before starting the connection procedure,
-i.e. before `srt_connect`, `srt_connect_bind`, etc. is called.
+i.e. before `srt_connect`, `srt_connect_bind`, etc. is called. The callback
+is called at most once per failed connection attempt of a socket.
 
 This function is mainly intended to be used with group connections. Note that even
 if you use a group connection in blocking mode, after the group is considered
