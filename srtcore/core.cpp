@@ -2165,16 +2165,12 @@ int srt::CUDT::handleKMXResponse(int res, const uint32_t* srtdata_out, size_t le
     {
         if (len_out == 1)
         {
-            if (m_config.bEnforcedEnc)
-            {
-                LOGC(cnlog.Warn,
-                        log << CONID() << "KMREQ FAILURE: " << KmStateStr(SRT_KM_STATE(srtdata_out[0]))
-                        << " - rejecting per enforced encryption");
-                return SRT_CMD_NONE;
-            }
-            HLOGC(cnlog.Debug,
-                    log << CONID()
-                    << "MKREQ -> KMRSP FAILURE state: " << KmStateStr(SRT_KM_STATE(srtdata_out[0])));
+            // The failure is always reported to the peer, which is the sender in this case.
+            // It's the sender's decision whether to break the connection (see processSrtMsg,
+            // SRT_CMD_KMRSP); the receiver only reports problems.
+            LOGC(cnlog.Warn,
+                    log << CONID() << "KMREQ FAILURE: " << KmStateStr(SRT_KM_STATE(srtdata_out[0]))
+                    << " - reporting to the peer");
         }
         else
         {
@@ -2241,7 +2237,27 @@ srt::CUDT::MsgHandled srt::CUDT::processSrtMsg(const CPacket *ctrlpkt)
     case SRT_CMD_KMRSP:
         {
             const bool was_gated = m_pCryptoControl->isSndDataGated();
+            const bool was_legacy_kmx = m_pCryptoControl->isLegacyKmxPending();
             m_pCryptoControl->processSrtMsg_KMRSP(srtdata, len, m_uPeerSrtVersion, false);
+
+            // The initial key exchange of the HSv4 connection has failed (the peer has
+            // no or a different passphrase). With enforced encryption the connection
+            // can't be maintained. Otherwise only the state is reported.
+            const SRT_KM_STATE sndkm = m_pCryptoControl->m_SndKmState;
+            if (was_legacy_kmx && sndkm != SRT_KM_S_SECURING && sndkm != SRT_KM_S_SECURED)
+            {
+                if (m_config.bEnforcedEnc)
+                {
+                    LOGC(cnlog.Error, log << CONID() << "KMRSP: peer reported " << KmStateStr(sndkm)
+                            << " - breaking connection per enforced encryption");
+                    breakAsUnstable();
+                }
+                else
+                {
+                    LOGC(cnlog.Warn, log << CONID() << "KMRSP: peer reported " << KmStateStr(sndkm)
+                            << " - connection maintained, encryption not enforced");
+                }
+            }
 
             // Data may have been held in the sender buffer until now.
             if (was_gated && !m_pCryptoControl->isSndDataGated())
@@ -6620,6 +6636,16 @@ void srt::CUDT::checkSndTimers()
     ScopedLock lck(m_ConnectionLock);
     if (m_pCryptoControl)
     {
+        // Without a KMRSP from an HSv4 peer within the connection timeout, the KMREQ
+        // is no longer sent, and with enforced encryption the connection is broken.
+        if (!m_pCryptoControl->checkLegacyKmxTimeout(m_config.tdConnTimeOut) && m_config.bEnforcedEnc
+                && m_bConnected && !m_bBroken)
+        {
+            LOGC(cnlog.Error, log << CONID()
+                    << "checkSndTimers: encryption not established - breaking connection per enforced encryption");
+            breakAsUnstable();
+        }
+
         m_pCryptoControl->sendKeysToPeer(this, SRTT());
 
         if (m_bConnected && !m_bBroken && !m_pCryptoControl->checkForcedRefresh(this, m_config.tdConnTimeOut))
@@ -11093,7 +11119,11 @@ int srt::CUDT::handleSocketPacketReception(const vector<CUnit*>& incoming, bool&
                     }
                 }
             }
-            else if (m_pCryptoControl && m_pCryptoControl->m_RcvKmState != SRT_KM_S_UNSECURED)
+            // With enforced encryption and the passphrase set, the packets are expected
+            // to be encrypted, even if the peer hasn't sent the key (yet). They aren't
+            // delivered, but the connection isn't broken (protection against injection).
+            else if (m_pCryptoControl && (m_pCryptoControl->m_RcvKmState != SRT_KM_S_UNSECURED
+                        || (m_config.bEnforcedEnc && m_pCryptoControl->hasPassphrase())))
             {
                 rejected      = true;
                 reject_reason = "Packet not encrypted";
