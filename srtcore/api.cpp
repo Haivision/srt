@@ -321,6 +321,7 @@ CUDTUnited::CUDTUnited()
     , m_InitLock()
     , m_iInstanceCount(0)
     , m_bGCStatus(false)
+    , m_ClosedDatabaseLock()
 {
     // Global initialization code
 #if defined(_WIN32) && SRT_ENABLE_WSA_INIT
@@ -349,6 +350,7 @@ CUDTUnited::CUDTUnited()
     setupMutex(m_GlobControlLock, "GlobControl");
     setupMutex(m_IDLock, "ID");
     setupMutex(m_PeerRecLock, "PeerRec");
+    setupMutex(m_ClosedDatabaseLock, "ClosedDatabase");
     setupMutex(m_InitLock, "Init");
     CCryptoControl::globalInit();
     HLOGC(inlog.Debug, log << "SRT Clock Type: " << SRT_SYNC_CLOCK_STR);
@@ -447,6 +449,7 @@ CUDTUnited::~CUDTUnited()
     releaseMutex(m_GlobControlLock);
     releaseMutex(m_IDLock);
     releaseMutex(m_PeerRecLock);
+    releaseMutex(m_ClosedDatabaseLock);
     releaseMutex(m_InitLock);
     releaseCond(m_GCStopCond);
     releaseMutex(m_GCStopLock);
@@ -1330,6 +1333,9 @@ SRTSTATUS CUDTUnited::getCloseReason(const SRTSOCKET u, SRT_CLOSE_INFO& info)
         return SRT_STATUS_OK;
     }
 
+    // Still under the glob lock, so that a socket being moved from
+    // m_ClosedSockets to m_ClosedDatabase can't be missed in between.
+    ScopedLock cdlock(m_ClosedDatabaseLock);
     map<SRTSOCKET, CloseInfo>::iterator c = m_ClosedDatabase.find(u);
     if (c == m_ClosedDatabase.end())
         return SRT_ERROR;
@@ -2617,6 +2623,7 @@ void CUDTUnited::recordCloseReason(CUDTSocket* s)
     ci.info.peer = SRT_CLOSE_REASON(s->core().m_PeerCloseReason.load());
     ci.info.time = sync::count_microseconds(s->core().m_CloseTimeStamp.load().time_since_epoch());
 
+    ScopedLock cdlock(m_ClosedDatabaseLock);
     m_ClosedDatabase[s->id()] = ci;
 
     // As a DOS attack prevention, do not allow to keep more than 10 records.
@@ -4046,7 +4053,7 @@ void CUDTUnited::checkRemoveMux(CMultiplexer& mx)
 
 void CUDTUnited::checkTemporaryDatabases()
 {
-    ExclusiveLock cg(m_GlobControlLock);
+    ScopedLock cdlock(m_ClosedDatabaseLock);
 
     // It's not very efficient to collect first the keys of all
     // elements to remove and then remove from the map by key.
