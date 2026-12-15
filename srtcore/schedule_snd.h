@@ -180,7 +180,7 @@ protected:
     std::map<socket_t, SchedPacketInfo> m_PendingRexmit;
     clock_time m_tsAboutTime;
 
-    sync::Mutex m_Lock;
+    sync::Mutex m_Lock; // LEAF LOCK
     sync::Condition m_TaskReadyCond;
     sync::atomic<bool> m_bBroken;
 

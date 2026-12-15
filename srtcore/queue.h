@@ -319,12 +319,15 @@ public:
 private:
 
     // UpperBuffer: Contains entry series.
+    SRT_TSA_GUARDED_BY(m_UpperLock)
     std::vector<UnitContainer> m_Series;
-    mutable sync::Mutex m_UpperLock;
+    mutable sync::Mutex m_UpperLock; // LEAF LOCK
 
     // LowerBuffer: Single packet units collected
     // after being returned from the receiver buffer.
+    SRT_TSA_GUARDED_BY(m_LowerLock)
     UnitContainer m_RecycledUnits;
+    SRT_TSA_LOCK_ORDERS_BEFORE(m_UpperLock)
     mutable sync::Mutex m_LowerLock;
 
     size_t m_zUnitSize;
@@ -864,8 +867,10 @@ private:
     void removeConnector(const SRTSOCKET& id);
 
     typedef std::map<SRTSOCKET, std::queue<CPacket*> > qmap_t;
+    // Protected by m_BufferLock; not annotated with SRT_TSA_GUARDED_BY
+    // because CUniqueSync (used in storePktClone) is not TSA-aware.
     qmap_t          m_mBuffer; // temporary buffer for rendezvous connection request
-    sync::Mutex     m_BufferLock;
+    sync::Mutex     m_BufferLock; // LEAF LOCK
     sync::Condition m_BufferCond;
 
 private:
@@ -912,6 +917,8 @@ private:
 
     int m_iID; // multiplexer ID
 
+    // SRT_TSA_ORDER(cannot verify): SRT_TSA_LOCK_ORDERS_AFTER(CUDTUnited::m_GlobControlLock)
+    // reason: CUDTUnited is incomplete here; checked by the reverse annotation on CUDTUnited::m_GlobControlLock.
     mutable sync::Mutex m_SocketsLock;
 
     socklist_t m_Sockets;

@@ -641,7 +641,7 @@ private:
 
     // SENDER BUFFER FUNCTIONAL FIELDS
 
-    mutable sync::Mutex m_BufLock; // used to synchronize buffer operation
+    mutable sync::Mutex m_BufLock; // used to synchronize buffer operation (LEAF LOCK)
 
     // Note: as constants, these fields do not need mutex protection
     // also when they are used in calculations.

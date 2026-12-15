@@ -100,7 +100,7 @@ private:
     HaiCrypt_Secret m_KmSecret;     //Key material shared secret
     // Sender
     sync::steady_clock::time_point m_SndKmLastTime;
-    sync::Mutex m_mtxLock; // A mutex to protect concurrent access to CCryptoControl.
+    sync::Mutex m_mtxLock; // A mutex to protect concurrent access to CCryptoControl (LEAF LOCK).
     KmMessage m_SndKmMsg[2];
     HaiCrypt_Handle m_hSndCrypto;
     HaiCrypt_Handle m_hRcvCrypto;
