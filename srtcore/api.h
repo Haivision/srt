@@ -173,6 +173,8 @@ public:
     std::map<SRTSOCKET, sockaddr_any> m_QueuedSockets; //< set of connections waiting for accept()
 
     sync::Condition m_AcceptCond; //< used to block "accept" call
+    // SRT_TSA_ORDER(cannot verify): SRT_TSA_LOCK_ORDERS_AFTER(CUDTUnited::m_GlobControlLock)
+    // reason: CUDTUnited is incomplete here; checked by the reverse annotation on CUDTUnited::m_GlobControlLock.
     sync::Mutex     m_AcceptLock; //< mutex associated to m_AcceptCond
 
     unsigned int m_uiBackLog; //< maximum number of connections in queue
@@ -195,6 +197,10 @@ public:
     // socket.
     int m_iMuxID; //< multiplexer ID
 
+    // Taken by bind/connect/listen before m_GlobControlLock (through updateMux).
+    // SRT_TSA_ORDER(cannot verify): SRT_TSA_LOCK_ORDERS_BEFORE(CUDTUnited::m_GlobControlLock)
+    // reason: CUDTUnited is incomplete here; checked by the reverse annotation on CUDTUnited::m_GlobControlLock.
+    SRT_TSA_LOCK_ORDERS_BEFORE(CUDT::m_ConnectionLock)
     sync::Mutex m_ControlLock; //< lock this socket exclusively for control APIs: bind/listen/connect
 
     CUDT&       core() { return m_UDT; }
@@ -512,17 +518,35 @@ private:
     groups_t m_Groups;
 #endif
 
-    // XXX Desired, but blocked because the older clang compilers
-    // do not handle this declaration correctly. Unblock in devel builds
-    // for checking.
-    // SRT_TSA_LOCK_ORDERS_AFTER(CUDT::m_ConnectionLock)
-    SRT_TSA_LOCK_ORDERS_BEFORE(CMultiplexer::m_SocketsLock)
+    // Lock order around m_GlobControlLock (the annotations are authoritative;
+    // docs/dev/low-level-info.md mirrors them):
+    //
+    //   CUDTSocket::m_ControlLock -> CUDT::m_ConnectionLock -> m_GlobControlLock
+    //   CUDT::m_RcvTsbPdStartupLock -> m_GlobControlLock
+    //
+    //   m_GlobControlLock -> m_IDLock
+    //                     -> CUDTSocket::m_AcceptLock
+    //                     -> CUDTGroup::m_GroupLock
+    //                     -> CUDT::m_RcvBufferLock
+    //                     -> CMultiplexer::m_SocketsLock
+    //
+    // The orders against mutexes of other classes are declared here because
+    // only here are all these classes complete. The other side of each of them
+    // carries a "SRT_TSA_ORDER(cannot verify)" remark.
+    SRT_TSA_LOCK_ORDERS_AFTER(CUDTSocket::m_ControlLock, CUDT::m_ConnectionLock, CUDT::m_RcvTsbPdStartupLock)
+#if SRT_ENABLE_BONDING
+    SRT_TSA_LOCK_ORDERS_BEFORE(CMultiplexer::m_SocketsLock, CUDTSocket::m_AcceptLock, CUDTGroup::m_GroupLock, CUDT::m_RcvBufferLock)
+#else
+    SRT_TSA_LOCK_ORDERS_BEFORE(CMultiplexer::m_SocketsLock, CUDTSocket::m_AcceptLock, CUDT::m_RcvBufferLock)
+#endif
     sync::SharedMutex m_GlobControlLock; // used to synchronize UDT API
 
     SRT_TSA_LOCK_ORDERS_AFTER(m_GlobControlLock)
     sync::Mutex m_IDLock; // used to synchronize ID generation
 
+    SRT_TSA_GUARDED_BY(m_IDLock)
     int32_t m_SocketIDGenerator;      // seed to generate a new unique socket ID
+    SRT_TSA_GUARDED_BY(m_IDLock)
     int32_t m_SocketIDGenerator_init; // Keeps track of the very first one
 
     uint64_t m_uInstanceID; // Random ID of this application instance (never 0)
@@ -638,7 +662,9 @@ private:
     std::map<int, CMultiplexer> m_mMultiplexer; // UDP multiplexer
 
     /// UDT network information cache.
-    /// Existence is guarded by m_GlobControlLock, but the cache itself is thread-safe.
+    /// SRT_TSA_PT_GUARDED_BY covers only the existence of the object this
+    /// pointer points to, not its contents. The contents (cache entries)
+    /// are protected by CCache::m_Lock, which is a leaf lock.
     SRT_TSA_PT_GUARDED_BY(m_GlobControlLock)
     CCache<CInfoBlock>* const m_pCache;
 
@@ -698,9 +724,12 @@ private:
         // will be alive AFTER you close the socket.
         CloseInfo(): info(), generation(MAX_CLOSE_RECORD_TTL) {}
     };
+    SRT_TSA_GUARDED_BY(m_GlobControlLock)
     std::map<SRTSOCKET, CloseInfo> m_ClosedDatabase;
 
+    SRT_TSA_NEEDS_NONLOCKED(m_GlobControlLock)
     void checkTemporaryDatabases();
+    SRT_TSA_NEEDS_LOCKED(m_GlobControlLock)
     void recordCloseReason(CUDTSocket* s);
 
     SRT_TSA_NEEDS_LOCKED(m_GlobControlLock)

@@ -1442,6 +1442,9 @@ private: // Receiving related data
     sync::CThread m_RcvTsbPdThread;              // Rcv TsbPD Thread handle
     sync::Condition m_RcvTsbPdCond;              // TSBPD signals if reading is ready. Use together with m_RecvLock
     sync::atomic<bool> m_bTsbPdNeedsWakeup;      // Expected to wake up TSBPD when a read-ready data packet is received.
+    // SRT_TSA_ORDER(cannot verify): SRT_TSA_LOCK_ORDERS_BEFORE(CUDTUnited::m_GlobControlLock)
+    // reason: CUDTUnited is incomplete here; checked by the reverse annotation on CUDTUnited::m_GlobControlLock.
+    // (checkLazySpawnTsbPdThread takes m_GlobControlLock while holding it).
     sync::Mutex m_RcvTsbPdStartupLock;           // Protects TSBPD thread creation and joining.
 
     CallbackHolder<srt_listen_callback_fn> m_cbAcceptHook;
@@ -1471,21 +1474,41 @@ private:
 
 
 private: // synchronization: mutexes and conditions
+    // Lock order (see also CUDTUnited::m_GlobControlLock in api.h):
+    //
+    //   m_ConnectionLock -> m_SendLock -> m_RecvLock -> m_RcvBufferLock
+    //                                  -> m_RecvAckLock
+    //
+    //   m_RcvBufferLock -> m_RcvLossLock -> m_StatsLock
+    //   m_RcvTsbPdStartupLock -> CUDTUnited::m_GlobControlLock
+    //
+    // m_SendBlockLock and m_StatsLock are leaf locks:
+    // no other mutex is taken while holding them.
+
+    // SRT_TSA_ORDER(cannot verify): SRT_TSA_LOCK_ORDERS_BEFORE(CUDTUnited::m_GlobControlLock)
+    // reason: CUDTUnited is incomplete here; checked by the reverse annotation on CUDTUnited::m_GlobControlLock.
+    SRT_TSA_LOCK_ORDERS_BEFORE(m_SendLock)
     sync::Mutex m_ConnectionLock;                // used to synchronize connection operation
 
     sync::Condition m_SendBlockCond;             // used to block "send" call
-    sync::Mutex m_SendBlockLock;                 // lock associated to m_SendBlockCond
+    sync::Mutex m_SendBlockLock;                 // lock associated to m_SendBlockCond (LEAF LOCK)
 
+    // SRT_TSA_ORDER(cannot verify): SRT_TSA_LOCK_ORDERS_AFTER(CUDTUnited::m_GlobControlLock)
+    // reason: CUDTUnited is incomplete here; checked by the reverse annotation on CUDTUnited::m_GlobControlLock.
+    SRT_TSA_LOCK_ORDERS_BEFORE(m_RcvLossLock)
     mutable sync::Mutex m_RcvBufferLock;         // Protects the state of the m_pRcvBuffer
     // Protects access to m_iSndCurrSeqNo, m_iSndLastAck
     mutable sync::Mutex m_RecvAckLock;                   // Protects the state changes while processing incoming ACK (SRT_EPOLL_OUT)
 
     sync::Condition m_RecvDataCond;              // used to block "srt_recv*" when there is no data. Use together with m_RecvLock
+    SRT_TSA_LOCK_ORDERS_BEFORE(m_RcvBufferLock)
     sync::Mutex m_RecvLock;                      // used to synchronize "srt_recv*" call, protects TSBPD drift updates (CRcvBuffer::isRcvDataReady())
 
+    SRT_TSA_LOCK_ORDERS_BEFORE(m_RecvLock, m_RecvAckLock)
     sync::Mutex m_SendLock;                      // used to synchronize "send" call
+    SRT_TSA_LOCK_ORDERS_BEFORE(m_StatsLock)
     sync::Mutex m_RcvLossLock;                   // Protects the receiver loss list (access: CRcvQueue::worker, CUDT::tsbpd)
-    mutable sync::Mutex m_StatsLock;             // used to synchronize access to trace statistics
+    mutable sync::Mutex m_StatsLock;             // used to synchronize access to trace statistics (LEAF LOCK)
 
     void initSynch();
     void destroySynch();

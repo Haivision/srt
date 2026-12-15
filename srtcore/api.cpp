@@ -905,6 +905,7 @@ int CUDTUnited::newConnection(const SRTSOCKET     listener,
     }
     catch (const CUDTException&)
     {
+        IF_LOGGING(ScopedLock idlk(m_IDLock));
         LOGC(cnlog.Fatal, log << "newConnection: IPE: all sockets occupied? Last gen=" << m_SocketIDGenerator);
         // generateSocketID throws exception, which can be naturally handled
         // when the call is derived from the API call, but here it's called

@@ -225,10 +225,7 @@ private:
     int m_iHashSize;
     int m_iCurrSize;
 
-    sync::Mutex m_Lock;
-
-private:
-    CCache(const CCache&);
+    sync::Mutex m_Lock; // LEAF LOCK; protects all cache contents
     CCache& operator=(const CCache&);
 };
 

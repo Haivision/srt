@@ -491,11 +491,13 @@ public: // for CUDT to acknowledge IO status
    int32_t setflags(const int eid, int32_t flags);
 
 private:
+   SRT_TSA_GUARDED_BY(m_EPollLock)
    int m_iIDSeed;                            // seed to generate a new ID
-   sync::Mutex m_SeedLock;
+   sync::Mutex m_SeedLock; // UNUSED (m_iIDSeed is actually protected by m_EPollLock)
 
+   SRT_TSA_GUARDED_BY(m_EPollLock)
    std::map<int, CEPollDesc> m_mPolls;       // all epolls
-   mutable sync::Mutex m_EPollLock;
+   mutable sync::Mutex m_EPollLock; // LEAF LOCK
 };
 
 #if HVU_ENABLE_HEAVY_LOGGING

@@ -604,6 +604,8 @@ private:
     void getGroupCount(size_t& w_size, bool& w_still_alive);
 
     CUDTUnited&  m_Global;
+    // SRT_TSA_ORDER(cannot verify): SRT_TSA_LOCK_ORDERS_AFTER(CUDTUnited::m_GlobControlLock)
+    // reason: CUDTUnited is incomplete here; checked by the reverse annotation on CUDTUnited::m_GlobControlLock.
     mutable sync::Mutex  m_GroupLock;
 
     SRTSOCKET m_GroupID;
@@ -894,7 +896,7 @@ private:
     // because the update uses a roll-number comparison.
     // It is however enough for reading the current value.
 
-    sync::Mutex m_SndLastSeqLock;
+    sync::Mutex m_SndLastSeqLock; // LEAF LOCK
 
     SRT_TSA_GUARDED_BY(m_SndLastSeqLock)
     sync::atomic<int32_t> m_SndLastSeqNo;
