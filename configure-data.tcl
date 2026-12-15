@@ -61,6 +61,7 @@ set cmake_options {
 	enable-thread-debug "Enable userspace special mutex debug facilities (default: OFF)" 
     enable-unittests "Enable Unit Tests (will download Google UT) (default: OFF)"
     enable-unittests-discovery "Enable UT Discovery (will run when building) (default: ON)"
+    enable-virtual-transport "Enable the virtual transport seam: sockets exchanging datagrams through an owner-supplied transport instead of an OS UDP socket (Linux and Emscripten) (default: OFF)"
 
     enable-bonding "Enable 'bonding' SRT feature (default: OFF)"
     enable-encryption "Should encryption features be enabled (default: ON)"
