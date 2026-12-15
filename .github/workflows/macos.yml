@@ -18,10 +18,18 @@ jobs:
       run: ./scripts/workflows/build/macos-prepare-environment.sh -ut on
 
     - name: configure
-      run: ./scripts/workflows/build/configure.sh _build -werror on -sync std -enc off -ut on -bonding on -std 17
+      run: ./scripts/workflows/build/configure.sh _build -werror on -sync std -enc off -ut on -bonding on -std 17 -- -DCMAKE_C_FLAGS=-g -DCMAKE_CXX_FLAGS=-g
 
     - name: build
       run: ./scripts/workflows/build/build.sh _build
 
     - name: test
       run: ./scripts/workflows/build/test.sh _build
+
+    - name: upload crash reports
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: macos-crash-reports
+        path: _build/crash-reports
+        if-no-files-found: ignore
