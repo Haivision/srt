@@ -313,6 +313,7 @@ CUDTUnited::CUDTUnited()
     : m_Sockets()
     , m_GlobControlLock()
     , m_IDLock()
+    , m_PeerRecLock()
     , m_mMultiplexer()
     , m_pCache(new CCache<CInfoBlock>)
     , m_bGCClosing(false)
@@ -347,6 +348,7 @@ CUDTUnited::CUDTUnited()
     setupCond(m_GCStopCond, "GCStop");
     setupMutex(m_GlobControlLock, "GlobControl");
     setupMutex(m_IDLock, "ID");
+    setupMutex(m_PeerRecLock, "PeerRec");
     setupMutex(m_InitLock, "Init");
     CCryptoControl::globalInit();
     HLOGC(inlog.Debug, log << "SRT Clock Type: " << SRT_SYNC_CLOCK_STR);
@@ -444,6 +446,7 @@ CUDTUnited::~CUDTUnited()
     // all sockets and groups have been closed when exiting the GC.
     releaseMutex(m_GlobControlLock);
     releaseMutex(m_IDLock);
+    releaseMutex(m_PeerRecLock);
     releaseMutex(m_InitLock);
     releaseCond(m_GCStopCond);
     releaseMutex(m_GCStopLock);
@@ -993,13 +996,16 @@ int CUDTUnited::newConnection(const SRTSOCKET     listener,
     CIPAddress::decode(ns->core().m_piSelfIP, peer, (ns->m_SelfAddr));
 
     {
-        // protect the m_PeerRec structure (and group existence)
+        // protect the group existence (m_PeerRec has its own lock)
         ExclusiveLock glock(m_GlobControlLock);
         try
         {
             HLOGC(cnlog.Debug, log << "newConnection: mapping peer " << ns->core().m_PeerID
                     << " to that socket (" << ns->id() << ")");
-            m_PeerRec[ns->getPeerSpec()].insert(ns->id());
+            {
+                ScopedLock prlock(m_PeerRecLock);
+                m_PeerRec[ns->getPeerSpec()].insert(ns->id());
+            }
 
             LOGC(cnlog.Note, log << "@" << ns->id() << " connection on listener @" << listener
                 << " (" << ns->m_SelfAddr.str() << ") from peer @" << ns->core().m_PeerID << " (" << peer.str() << ")");
@@ -3466,7 +3472,9 @@ void CUDTUnited::releaseSocket(CUDTSocket* s)
 
 CUDTSocket* CUDTUnited::locatePeer(const sockaddr_any& peer, const SRTSOCKET id, int32_t isn)
 {
+    // The glob lock is needed to resolve the found IDs through m_Sockets.
     SharedLock cg(m_GlobControlLock);
+    ScopedLock prlock(m_PeerRecLock);
 
     map<int64_t, set<SRTSOCKET> >::iterator i = m_PeerRec.find(CUDTSocket::getPeerSpec(id, isn));
     if (i == m_PeerRec.end())
@@ -3881,12 +3889,15 @@ CMultiplexer* CUDTUnited::tryRemoveClosedSocket(const SRTSOCKET u)
     closeLeakyAcceptSockets(s);
 
     // remove from peer rec
-    map<int64_t, set<SRTSOCKET> >::iterator j = m_PeerRec.find(s->getPeerSpec());
-    if (j != m_PeerRec.end())
     {
-        j->second.erase(u);
-        if (j->second.empty())
-            m_PeerRec.erase(j);
+        ScopedLock prlock(m_PeerRecLock);
+        map<int64_t, set<SRTSOCKET> >::iterator j = m_PeerRec.find(s->getPeerSpec());
+        if (j != m_PeerRec.end())
+        {
+            j->second.erase(u);
+            if (j->second.empty())
+                m_PeerRec.erase(j);
+        }
     }
 
     /*

@@ -525,6 +525,7 @@ private:
     //   CUDT::m_RcvTsbPdStartupLock -> m_GlobControlLock
     //
     //   m_GlobControlLock -> m_IDLock
+    //                     -> m_PeerRecLock
     //                     -> CUDTSocket::m_AcceptLock
     //                     -> CUDTGroup::m_GroupLock
     //                     -> CUDT::m_RcvBufferLock
@@ -552,7 +553,13 @@ private:
     uint64_t m_uInstanceID; // Random ID of this application instance (never 0)
     static uint64_t generateInstanceID();
 
-    SRT_TSA_GUARDED_BY(m_GlobControlLock)
+    // Dedicated leaf lock for m_PeerRec. This map has no invariants shared
+    // with other containers; locatePeer() only resolves the found IDs through
+    // m_Sockets, for which it holds m_GlobControlLock (shared) anyway.
+    SRT_TSA_LOCK_ORDERS_AFTER(m_GlobControlLock)
+    sync::Mutex m_PeerRecLock;
+
+    SRT_TSA_GUARDED_BY(m_PeerRecLock)
     std::map<int64_t, std::set<SRTSOCKET> >
         m_PeerRec; // record sockets from peers to avoid repeated connection request, int64_t = (socker_id << 30) + isn
 
