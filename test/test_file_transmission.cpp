@@ -790,3 +790,173 @@ TEST(Transmission, MessageTTLDropDoesNotStallSender)
     ASSERT_NE(srt_bstats(accepted, &st, 0), SRT_ERROR);
     EXPECT_GT(st.pktRcvDropTotal, 0) << "no message expired: the test did not exercise the TTL drop";
 }
+
+namespace
+{
+
+// Returns the BUFFERLEFT field of a full UMSG_ACK packet, or -1 if this isn't one.
+int AckBufferLeft(const char* data, int size)
+{
+    const int ACK_BUFFERLEFT_OFFSET = 16 + 3 * 4;
+    if (size < ACK_BUFFERLEFT_OFFSET + 4)
+        return -1;
+    const uint32_t word0 = ntohl(*(const uint32_t*)data);
+    if ((word0 & 0x80000000) == 0 || ((word0 >> 16) & 0x7FFF) != 2)
+        return -1;
+    return (int)ntohl(*(const uint32_t*)(data + ACK_BUFFERLEFT_OFFSET));
+}
+
+}
+
+// The receiver buffer gets full and the full ACK that unblocks the sender after
+// the application has read the data is lost. The receiver must repeat this ACK,
+// otherwise the sender stays blocked, with nothing in flight that could trigger
+// another ACK.
+TEST(Transmission, LostBufferUnblockAckDoesNotStallSender)
+{
+    srt::TestInit srtinit;
+
+    const int LISTEN_PORT = 5000, RELAY_PORT = 5555;
+
+    std::atomic<bool> buffer_was_full(false), unblock_ack_dropped(false);
+    srt::UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
+    relay.filter = [&](char* data, int size, bool to_caller) {
+        if (!to_caller)
+            return true;
+        const int bufferleft = AckBufferLeft(data, size);
+        if (bufferleft == 0)
+        {
+            buffer_was_full = true;
+        }
+        else if (bufferleft > 0 && buffer_was_full && !unblock_ack_dropped)
+        {
+            unblock_ack_dropped = true;
+            return false;
+        }
+        return true;
+    };
+    ASSERT_TRUE(relay.start());
+
+    SRTSOCKET listener = srt_create_socket(), caller = srt_create_socket();
+    MAKE_UNIQUE_SOCK(listener_u, "listener", listener);
+    MAKE_UNIQUE_SOCK(caller_u, "caller", caller);
+
+    const int tt = SRTT_FILE;
+    const int fc = 64;
+    const int rcvbuf = fc * 1456;
+    for (SRTSOCKET s : {listener, caller})
+    {
+        ASSERT_NE(srt_setsockflag(s, SRTO_TRANSTYPE, &tt, sizeof tt), SRT_ERROR);
+        ASSERT_NE(srt_setsockflag(s, SRTO_FC, &fc, sizeof fc), SRT_ERROR);
+        ASSERT_NE(srt_setsockflag(s, SRTO_RCVBUF, &rcvbuf, sizeof rcvbuf), SRT_ERROR);
+    }
+
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", LISTEN_PORT, AF_INET);
+    ASSERT_NE(srt_bind(listener, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(listener, 1), SRT_ERROR);
+    srt::sockaddr_any csa = srt::CreateAddr("127.0.0.1", RELAY_PORT, AF_INET);
+    ASSERT_NE(srt_connect(caller, csa.get(), csa.size()), SRT_ERROR);
+    const SRTSOCKET accepted = srt_accept(listener, NULL, NULL);
+    ASSERT_NE(accepted, SRT_INVALID_SOCK);
+    MAKE_UNIQUE_SOCK(accepted_u, "accepted", accepted);
+
+    // Several times the receiver buffer size; the sender buffer takes it at once.
+    std::vector<char> data(fc * 1456 * 4);
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = char(i % 251);
+    ASSERT_EQ(srt_send(caller, data.data(), (int)data.size()), (int)data.size());
+
+    // Don't read until the receiver reports a full buffer.
+    for (int i = 0; i < 300 && !buffer_was_full; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(buffer_was_full) << "the receiver buffer didn't get full";
+
+    const int rcv_timeout_ms = 3000;
+    ASSERT_NE(srt_setsockflag(accepted, SRTO_RCVTIMEO, &rcv_timeout_ms, sizeof rcv_timeout_ms), SRT_ERROR);
+    std::vector<char> received;
+    std::vector<char> buf(data.size());
+    while (received.size() < data.size())
+    {
+        const int n = srt_recv(accepted, buf.data(), (int)buf.size());
+        if (n == SRT_ERROR)
+            break;
+        received.insert(received.end(), buf.begin(), buf.begin() + n);
+    }
+
+    EXPECT_TRUE(unblock_ack_dropped) << "the test didn't exercise the lost unblocking ACK";
+    EXPECT_EQ(received.size(), data.size()) << "the transmission stalled after the unblocking ACK was lost";
+    EXPECT_TRUE(received == data);
+
+    relay.finish();
+}
+
+// When the sender drops packets that are too late to send, this doesn't free
+// any space in the receiver buffer, so the edge of the receiver buffer as known
+// by the sender (last ACK + flow window) must stay unchanged.
+TEST(Transmission, SenderDropKeepsReceiverBufferEdge)
+{
+    srt::TestInit srtinit;
+
+    const int LISTEN_PORT = 5000, RELAY_PORT = 5555;
+
+    srt::UdpLinkRelay relay(RELAY_PORT, LISTEN_PORT);
+    ASSERT_TRUE(relay.start());
+
+    SRTSOCKET listener = srt_create_socket(), caller = srt_create_socket();
+    MAKE_UNIQUE_SOCK(listener_u, "listener", listener);
+    MAKE_UNIQUE_SOCK(caller_u, "caller", caller);
+
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", LISTEN_PORT, AF_INET);
+    ASSERT_NE(srt_bind(listener, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(listener, 1), SRT_ERROR);
+    srt::sockaddr_any csa = srt::CreateAddr("127.0.0.1", RELAY_PORT, AF_INET);
+    ASSERT_NE(srt_connect(caller, csa.get(), csa.size()), SRT_ERROR);
+    const SRTSOCKET accepted = srt_accept(listener, NULL, NULL);
+    ASSERT_NE(accepted, SRT_INVALID_SOCK);
+    MAKE_UNIQUE_SOCK(accepted_u, "accepted", accepted);
+
+    const int rcv_timeout_ms = 1000;
+    ASSERT_NE(srt_setsockflag(accepted, SRTO_RCVTIMEO, &rcv_timeout_ms, sizeof rcv_timeout_ms), SRT_ERROR);
+
+    std::vector<char> msg(1000, 'x'), buf(1500);
+    ASSERT_EQ(srt_sendmsg(caller, msg.data(), (int)msg.size(), -1, true), (int)msg.size());
+    ASSERT_EQ(srt_recvmsg(accepted, buf.data(), (int)buf.size()), (int)msg.size());
+
+    srt::TestMockCUDT mock;
+    ASSERT_TRUE(mock.setSocket(caller));
+
+    // Wait for the ACK of the first message.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const int32_t edge = mock.sndFlowWindowEdge();
+
+    // Cut the link and keep sending, longer than the sender drop threshold
+    // (1 s minimum), but shorter than the connection timeout.
+    relay.drop = true;
+    const auto outage_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    while (std::chrono::steady_clock::now() < outage_end)
+    {
+        ASSERT_EQ(srt_sendmsg(caller, msg.data(), (int)msg.size(), -1, true), (int)msg.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    SRT_TRACEBSTATS st;
+    ASSERT_NE(srt_bstats(caller, &st, 0), SRT_ERROR);
+    EXPECT_GT(st.pktSndDropTotal, 0) << "the sender didn't drop anything: the test didn't exercise the drop";
+    EXPECT_EQ(mock.sndFlowWindowEdge(), edge) << "the sender drop has moved the receiver buffer edge";
+
+    // Restore the link: the transmission must continue.
+    relay.drop = false;
+    msg[0] = 'L';
+    bool last_received = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!last_received && std::chrono::steady_clock::now() < deadline)
+    {
+        ASSERT_EQ(srt_sendmsg(caller, msg.data(), (int)msg.size(), -1, true), (int)msg.size());
+        const int n = srt_recvmsg(accepted, buf.data(), (int)buf.size());
+        if (n == (int)msg.size() && buf[0] == 'L')
+            last_received = true;
+    }
+    EXPECT_TRUE(last_received) << "the transmission didn't continue after the link was restored";
+
+    relay.finish();
+}

@@ -143,8 +143,8 @@ TEST_F(TestConnection, Multiple)
         EXPECT_NE(m_connections[i], SRT_INVALID_SOCK);
 
         // Give it 60s timeout, many platforms fail to process
-        // so many connections in a short time.
-        int conntimeo = 60;
+        // so many connections in a short time. Note: the value is in ms.
+        int conntimeo = 60000;
         srt_setsockflag(m_connections[i], SRTO_CONNTIMEO, &conntimeo, sizeof conntimeo);
 
         SRTSOCKET connres = SRT_INVALID_SOCK;

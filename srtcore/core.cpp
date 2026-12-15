@@ -446,6 +446,7 @@ void CUDT::construct()
     m_bGroupTsbPd         = false;
     m_bPeerTLPktDrop      = false;
     m_bBufferWasFull      = false;
+    m_iBufferUnblockAckJournal = SRT_SEQNO_NONE;
     m_bManaged            = false;
 
     m_iSndMinFlightSpan = -1; // -1 value means "not measured". Normally all current values of -1 are rejected.
@@ -6775,18 +6776,48 @@ int CUDT::sndDropTooLate()
     if (dpkts <= 0)
         return 0;
 
-    m_iFlowWindowSize = m_iFlowWindowSize + dpkts;
-
     // If some packets were dropped update stats, socket state, loss list and the parent group if any.
     m_StatsLock.lock();
     m_stats.sndr.dropped.count(stats::BytesPackets((uint64_t) dbytes, (uint32_t) dpkts));
     m_StatsLock.unlock();
 
     // NOTE: This sequence number involves also reserved data, if any.
+    const int32_t prev_last_ack = m_iSndLastAck;
+    const int32_t prev_curr_seq = m_iSndCurrSeqNo;
     m_iSndLastAck = m_pSndBuffer->firstSeqNo();
 
     /* If we dropped packets not yet sent, advance current position */
     m_iSndCurrSeqNo = CSeqNo::maxseq(m_iSndCurrSeqNo, m_iSndLastAck);
+
+    // The flow window is the free space in the receiver buffer counted from
+    // m_iSndLastAck, so m_iSndLastAck + m_iFlowWindowSize is the receiver
+    // buffer's end edge. Dropping packets on the sender side doesn't free any
+    // space in the receiver buffer, so keep this edge unchanged, the same
+    // way as with a lite ACK.
+    const int ack_shift = CSeqNo::seqoff(prev_last_ack, m_iSndLastAck);
+    if (ack_shift > 0)
+    {
+        const int edge_window = m_iFlowWindowSize - ack_shift;
+
+        // Exception: all packets sent so far were dropped and the edge doesn't
+        // allow sending anything more. Nothing will then reach the receiver
+        // that would make it send an ACK, and it can't skip the dropped range
+        // without receiving a newer packet. Allow then sending as many packets
+        // as were dropped so that the receiver can either accept them (if the
+        // edge known here was outdated) or detect that it can't follow.
+        const bool nothing_in_flight = CSeqNo::seqcmp(prev_curr_seq, m_iSndLastAck) < 0;
+        if (nothing_in_flight && edge_window <= getFlightSpan())
+        {
+            HLOGC(qslog.Debug, log << CONID() << "SND-DROP: dropped past the receiver buffer edge %"
+                    << CSeqNo::incseq(prev_last_ack, m_iFlowWindowSize) << " with nothing in flight;"
+                    " extending the flow window by " << dpkts);
+            m_iFlowWindowSize = m_iFlowWindowSize + dpkts;
+        }
+        else
+        {
+            m_iFlowWindowSize = std::max(0, edge_window);
+        }
+    }
 
     HLOGC(qslog.Debug,
           log << CONID() << "SND-DROP: %(" << realack << "-" << m_iSndCurrSeqNo.load() << ") n=" << dpkts << "pkt " << dbytes
@@ -8608,7 +8639,12 @@ int CUDT::sendCtrlAck(CPacket& ctrlpkt, int size)
     // Hence up to the handling of lite ACK, the scoped lock is not applied.
     // The full ACK should be sent to indicate there is now available space in the RCV buffer
     // since the last full ACK. It should unblock the sender to proceed further.
-    const bool bNeedFullAck = (m_bBufferWasFull && !isRcvBufferFull());
+    // This ACK is repeated (not more often than once per RTT) until the sender
+    // confirms it by ACKACK, because if it's lost, the sender remains blocked
+    // and no new data come in that would cause sending another ACK.
+    const bool bNeedFullAck = m_bBufferWasFull && !isRcvBufferFull()
+        && (m_iBufferUnblockAckJournal == SRT_SEQNO_NONE
+                || (steady_clock::now() - m_tsBufferUnblockAckTime) > microseconds_from(m_iSRTT + 4 * m_iRTTVar));
     int32_t ack;    // First unacknowledged packet sequence number (acknowledge up to ack).
     string reason; // just for "a reason" of giving particular % for ACK
     if (!getFirstNoncontSequence((ack), (reason)))
@@ -8798,7 +8834,19 @@ int CUDT::sendCtrlAck(CPacket& ctrlpkt, int size)
         data[ACKD_RTT] = m_iSRTT;
         data[ACKD_RTTVAR] = m_iRTTVar;
         data[ACKD_BUFFERLEFT] = avail_receiver_buffer_size;
-        m_bBufferWasFull = data[ACKD_BUFFERLEFT] == 0;
+        if (data[ACKD_BUFFERLEFT] == 0)
+        {
+            m_bBufferWasFull = true;
+            m_iBufferUnblockAckJournal = SRT_SEQNO_NONE;
+        }
+        else if (m_bBufferWasFull)
+        {
+            // Keep m_bBufferWasFull set until processCtrlAckAck() confirms
+            // that the sender has received this or any later ACK.
+            if (m_iBufferUnblockAckJournal == SRT_SEQNO_NONE)
+                m_iBufferUnblockAckJournal = m_iAckJournal;
+            m_tsBufferUnblockAckTime = steady_clock::now();
+        }
         if (steady_clock::now() - m_tsLastAckTime > m_tdACKInterval)
         {
             int rcvRate;
@@ -9283,6 +9331,16 @@ bool CUDT::processCtrlAckAck(const CPacket& ctrlpkt, const time_point& tsArrival
         }
 #endif // logging enabled
         return false;
+    }
+
+    // ACK journals are numbered in the same domain as sequence numbers.
+    if (m_bBufferWasFull && m_iBufferUnblockAckJournal != SRT_SEQNO_NONE
+            && CSeqNo::seqcmp(ack_journal, m_iBufferUnblockAckJournal) >= 0)
+    {
+        HLOGC(inlog.Debug, log << CONID() << "ACKACK: sender confirmed free space after full RCV buffer by ACK journal "
+                << ack_journal);
+        m_bBufferWasFull = false;
+        m_iBufferUnblockAckJournal = SRT_SEQNO_NONE;
     }
 
     // If increasing delay is detected.
