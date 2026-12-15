@@ -99,6 +99,7 @@ are not known to be ever nested; the list just has to put them somewhere.
 16. `CMultiplexer::m_SocketsLock`
 17. `CPacketUnitPool::m_LowerLock`
 18. Leaf locks (no other mutex may be locked while holding them):
+    `CUDTUnited::m_PeerRecLock`,
     `CUDT::m_StatsLock`, `CUDT::m_SendBlockLock`, `CEPoll::m_EPollLock`,
     `CCache::m_Lock`, `CCryptoControl::m_mtxLock`, `CSndBuffer::m_BufLock`,
     `SendScheduler::m_Lock`, `CRcvQueue::m_BufferLock`,
@@ -112,6 +113,7 @@ CUDTSocket::m_ControlLock -> CUDT::m_ConnectionLock -> m_GlobControlLock
 CUDT::m_RcvTsbPdStartupLock -> m_GlobControlLock
 
 m_GlobControlLock -> CUDTUnited::m_IDLock
+                  -> CUDTUnited::m_PeerRecLock
                   -> CUDTSocket::m_AcceptLock
                   -> CUDTGroup::m_GroupLock
                   -> CUDT::m_RcvBufferLock
@@ -213,8 +215,9 @@ Columns:
 | `CUDTSocket` | `m_ControlLock` | control operations on the socket (bind/connect/listen/close); `m_Status` (atomic, commented guard) | – | `m_GlobControlLock` (cannot verify), `CUDT::m_ConnectionLock` | exclusive; held through the whole blocking `connect` | – |
 | `CUDT` | `m_ConnectionLock` | `m_ConnReq`, `m_ConnRes`, connection state and handshake processing | `CUDTSocket::m_ControlLock` | `m_GlobControlLock` (cannot verify), `m_SendLock` | exclusive | `startConnect` releases it before the blocking wait |
 | `CUDT` | `m_RcvTsbPdStartupLock` | `m_RcvTsbPdThread`\* | – | `m_GlobControlLock` (cannot verify) | `checkLazySpawnTsbPdThread` takes glob (shared) under it | – |
-| `CUDTUnited` | **`m_GlobControlLock`** | `m_Sockets`\*, `m_ClosedSockets`\*, `m_Groups`\*, `m_ClosedGroups`\*, `m_mMultiplexer`\*, `m_PeerRec`\*, `m_ClosedDatabase`\*, `m_pCache`\* (pointer only); existence of `CUDTSocket`, `CUDTGroup`, `CMultiplexer` objects | `CUDTSocket::m_ControlLock`, `CUDT::m_ConnectionLock`, `CUDT::m_RcvTsbPdStartupLock` | `m_IDLock`, `CUDTSocket::m_AcceptLock`, `CUDTGroup::m_GroupLock`, `CUDT::m_RcvBufferLock`, `CMultiplexer::m_SocketsLock` | `SharedMutex`: shared for lookup/pinning, exclusive for container modification | `tryRemoveClosedSocket` (around `closeInternal`), `checkRemoveMux` (around `stopWorkers`) |
+| `CUDTUnited` | **`m_GlobControlLock`** | `m_Sockets`\*, `m_ClosedSockets`\*, `m_Groups`\*, `m_ClosedGroups`\*, `m_mMultiplexer`\*, `m_ClosedDatabase`\*, `m_pCache`\* (pointer only); existence of `CUDTSocket`, `CUDTGroup`, `CMultiplexer` objects | `CUDTSocket::m_ControlLock`, `CUDT::m_ConnectionLock`, `CUDT::m_RcvTsbPdStartupLock` | `m_IDLock`, `m_PeerRecLock`, `CUDTSocket::m_AcceptLock`, `CUDTGroup::m_GroupLock`, `CUDT::m_RcvBufferLock`, `CMultiplexer::m_SocketsLock` | `SharedMutex`: shared for lookup/pinning, exclusive for container modification | `tryRemoveClosedSocket` (around `closeInternal`), `checkRemoveMux` (around `stopWorkers`) |
 | `CUDTUnited` | `m_IDLock` | `m_SocketIDGenerator`\*, `m_SocketIDGenerator_init`\* | `m_GlobControlLock` | – | taken in `generateSocketID_LOCKED` under shared glob | – |
+| `CUDTUnited` | `m_PeerRecLock` | `m_PeerRec`\* | `m_GlobControlLock` | LEAF | nested under glob: shared in `locatePeer` (needed to resolve the IDs through `m_Sockets`), exclusive in `newConnection` (insert) and `tryRemoveClosedSocket` (erase) | – |
 | `CUDTSocket` | `m_AcceptLock` | `m_QueuedSockets` | `m_GlobControlLock` (cannot verify) | – | with `m_AcceptCond` (`srt_accept` waits) | released while waiting on `m_AcceptCond` |
 | `CUDTGroup` | `m_GroupLock` | `m_Group` container and group state; accessed from outside via `exp_groupLock()` | `m_GlobControlLock` (cannot verify) | (member socket locks, not annotated) | exclusive; `UniqueLock` in group send/recv | `InvertedLock` in group send/recv (`sendBroadcast`, `sendBackup`, `recv`, `send_CloseBrokenSockets`, ...) around `swait` and to lock glob |
 | `CUDTGroup` | `m_RcvDataLock` | group receiver signalling | (not annotated) | (not annotated) | with `m_RcvDataCond` / `m_RcvTsbPdCond` | released while waiting |
@@ -394,7 +397,8 @@ CRcvQueue::worker_ProcessConnectionRequest
     [SL m_pListener]
         CUDT::processConnectRequest (listener)
             CUDTUnited::newConnection
-                locateSocket, locatePeer  [SL m_GlobControlLock] (released)
+                locateSocket  [SL m_GlobControlLock] (released)
+                locatePeer  [SL m_GlobControlLock] -> [L m_PeerRecLock] (released)
                 [L ls->m_AcceptLock] (backlog check, broken-socket cleanup)
                 [L ls->m_ConnectionLock] -> new CUDTSocket(*ls)
                 generateSocketID  (see Socket creation)
@@ -407,7 +411,7 @@ CRcvQueue::worker_ProcessConnectionRequest
                     interpretSrtHandshake -> interpretGroup (see above)
                     synchronizeWithGroup  [L m_GroupLock]
                 [XL m_GlobControlLock]
-                    m_PeerRec insert
+                    m_PeerRec insert  [L m_PeerRecLock]
                     (bonding) [L m_GroupLock] -> epoll_add_usock [L m_EPollLock]
                 [L ls->m_AcceptLock] -> queue the socket
                 CEPoll::update_events  [L m_EPollLock]
@@ -463,7 +467,7 @@ CUDTUnited::garbageCollect (GC thread)
                 tryRemoveClosedSocket
                     closeLeakyAcceptSockets [L m_AcceptLock]
                         breakSocket_LOCKED -> closeEntity (known violation)
-                    m_PeerRec cleanup
+                    m_PeerRec cleanup  [L m_PeerRecLock]
                     [UNL m_GlobControlLock] closeInternal
                     delete socket (known exception)
                 checkRemoveMux
