@@ -140,13 +140,15 @@ should call the same function, with appropriate local and remote addresses. A re
 connection means that both parties connect to one another simultaneously.
 
 **IMPORTANT**: The connection may fail, but the socket that was used for connecting
-is not automatically closed and it's also not in broken state (broken state can be
-only if a socket was first successfully connected and then broken). When using blocking
-mode, the connection failure will result in reporting an error from this function call.
-In non-blocking mode the connection failure is designated by the `SRT_EPOLL_ERR` flag
-set for this socket in the epoll container. After that failure you can read an extra
-information from the socket using `srt_getrejectreason` function, and then you should
-close the socket.
+is not automatically closed. When using blocking mode, the connection failure will
+result in reporting an error from this function call, and the socket returns to the
+`SRTS_OPENED` state, so it can be used for another connection attempt. In non-blocking
+mode the connection failure is designated by the `SRT_EPOLL_ERR` flag set for this
+socket in the epoll container, and the socket is then in the `SRTS_BROKEN` state
+(it can't be used for connecting again). In both cases you can read extra information
+about the failure from the socket using `srt_getrejectreason` function (this
+information remains available until the socket is closed), and then you should
+close the socket (or, in blocking mode, retry the connection).
 
 ### Listener (Server) Example
 
