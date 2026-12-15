@@ -99,7 +99,7 @@ are not known to be ever nested; the list just has to put them somewhere.
 16. `CMultiplexer::m_SocketsLock`
 17. `CPacketUnitPool::m_LowerLock`
 18. Leaf locks (no other mutex may be locked while holding them):
-    `CUDTUnited::m_PeerRecLock`,
+    `CUDTUnited::m_PeerRecLock`, `CUDTUnited::m_ClosedDatabaseLock`,
     `CUDT::m_StatsLock`, `CUDT::m_SendBlockLock`, `CEPoll::m_EPollLock`,
     `CCache::m_Lock`, `CCryptoControl::m_mtxLock`, `CSndBuffer::m_BufLock`,
     `SendScheduler::m_Lock`, `CRcvQueue::m_BufferLock`,
@@ -114,6 +114,7 @@ CUDT::m_RcvTsbPdStartupLock -> m_GlobControlLock
 
 m_GlobControlLock -> CUDTUnited::m_IDLock
                   -> CUDTUnited::m_PeerRecLock
+                  -> CUDTUnited::m_ClosedDatabaseLock
                   -> CUDTSocket::m_AcceptLock
                   -> CUDTGroup::m_GroupLock
                   -> CUDT::m_RcvBufferLock
@@ -146,12 +147,13 @@ member socket, which takes that socket's `CUDT::m_SendLock`. The
   containers). Functions that need it are annotated
   `SRT_TSA_NEEDS_LOCKED(m_GlobControlLock)` (`swipeSocket_LOCKED`,
   `addGroup`, `deleteGroup_LOCKED`, `checkRemoveMux`, `findSuitableMuxer`,
-  `tryRemoveClosedSocket`, `tryUnbindClosedSocket`, `recordCloseReason`,
-  `closeLeakyAcceptSockets`, ...).
+  `tryRemoveClosedSocket`, `tryUnbindClosedSocket`, `recordCloseReason`
+  (which keeps the socket valid with it, while `m_ClosedDatabase` itself has
+  its own lock), `closeLeakyAcceptSockets`, ...).
 * Functions that lock it themselves are annotated
   `SRT_TSA_NEEDS_NONLOCKED(m_GlobControlLock)` (`locateSocket`,
   `generateSocketID`, `locateAcquireGroup`, `deleteGroup`,
-  `closeEmptyGroups`, `checkTemporaryDatabases`, ...).
+  `closeEmptyGroups`, ...).
 * **Never wait while holding it**: no condition variable waits, no
   blocking I/O, no thread joining, no calls that may block on
   per-socket activity (such as `CUDTSocket::closeInternal()`). Where such
@@ -215,9 +217,10 @@ Columns:
 | `CUDTSocket` | `m_ControlLock` | control operations on the socket (bind/connect/listen/close); `m_Status` (atomic, commented guard) | – | `m_GlobControlLock` (cannot verify), `CUDT::m_ConnectionLock` | exclusive; held through the whole blocking `connect` | – |
 | `CUDT` | `m_ConnectionLock` | `m_ConnReq`, `m_ConnRes`, connection state and handshake processing | `CUDTSocket::m_ControlLock` | `m_GlobControlLock` (cannot verify), `m_SendLock` | exclusive | `startConnect` releases it before the blocking wait |
 | `CUDT` | `m_RcvTsbPdStartupLock` | `m_RcvTsbPdThread`\* | – | `m_GlobControlLock` (cannot verify) | `checkLazySpawnTsbPdThread` takes glob (shared) under it | – |
-| `CUDTUnited` | **`m_GlobControlLock`** | `m_Sockets`\*, `m_ClosedSockets`\*, `m_Groups`\*, `m_ClosedGroups`\*, `m_mMultiplexer`\*, `m_ClosedDatabase`\*, `m_pCache`\* (pointer only); existence of `CUDTSocket`, `CUDTGroup`, `CMultiplexer` objects | `CUDTSocket::m_ControlLock`, `CUDT::m_ConnectionLock`, `CUDT::m_RcvTsbPdStartupLock` | `m_IDLock`, `m_PeerRecLock`, `CUDTSocket::m_AcceptLock`, `CUDTGroup::m_GroupLock`, `CUDT::m_RcvBufferLock`, `CMultiplexer::m_SocketsLock` | `SharedMutex`: shared for lookup/pinning, exclusive for container modification | `tryRemoveClosedSocket` (around `closeInternal`), `checkRemoveMux` (around `stopWorkers`) |
+| `CUDTUnited` | **`m_GlobControlLock`** | `m_Sockets`\*, `m_ClosedSockets`\*, `m_Groups`\*, `m_ClosedGroups`\*, `m_mMultiplexer`\*, `m_pCache`\* (pointer only); existence of `CUDTSocket`, `CUDTGroup`, `CMultiplexer` objects | `CUDTSocket::m_ControlLock`, `CUDT::m_ConnectionLock`, `CUDT::m_RcvTsbPdStartupLock` | `m_IDLock`, `m_PeerRecLock`, `m_ClosedDatabaseLock`, `CUDTSocket::m_AcceptLock`, `CUDTGroup::m_GroupLock`, `CUDT::m_RcvBufferLock`, `CMultiplexer::m_SocketsLock` | `SharedMutex`: shared for lookup/pinning, exclusive for container modification | `tryRemoveClosedSocket` (around `closeInternal`), `checkRemoveMux` (around `stopWorkers`) |
 | `CUDTUnited` | `m_IDLock` | `m_SocketIDGenerator`\*, `m_SocketIDGenerator_init`\* | `m_GlobControlLock` | – | taken in `generateSocketID_LOCKED` under shared glob | – |
 | `CUDTUnited` | `m_PeerRecLock` | `m_PeerRec`\* | `m_GlobControlLock` | LEAF | nested under glob: shared in `locatePeer` (needed to resolve the IDs through `m_Sockets`), exclusive in `newConnection` (insert) and `tryRemoveClosedSocket` (erase) | – |
+| `CUDTUnited` | `m_ClosedDatabaseLock` | `m_ClosedDatabase`\* | `m_GlobControlLock` | LEAF | nested under glob: shared in `getCloseReason` (fallback after `m_Sockets` and `m_ClosedSockets`), exclusive in `recordCloseReason` (from `close` and `checkBrokenSockets`); alone (no glob) in `checkTemporaryDatabases` | – |
 | `CUDTSocket` | `m_AcceptLock` | `m_QueuedSockets` | `m_GlobControlLock` (cannot verify) | – | with `m_AcceptCond` (`srt_accept` waits) | released while waiting on `m_AcceptCond` |
 | `CUDTGroup` | `m_GroupLock` | `m_Group` container and group state; accessed from outside via `exp_groupLock()` | `m_GlobControlLock` (cannot verify) | (member socket locks, not annotated) | exclusive; `UniqueLock` in group send/recv | `InvertedLock` in group send/recv (`sendBroadcast`, `sendBackup`, `recv`, `send_CloseBrokenSockets`, ...) around `swait` and to lock glob |
 | `CUDTGroup` | `m_RcvDataLock` | group receiver signalling | (not annotated) | (not annotated) | with `m_RcvDataCond` / `m_RcvTsbPdCond` | released while waiting |
@@ -447,7 +450,7 @@ CUDTUnited::close
                     m_pCache->update [L CCache::m_Lock]
                     [L m_SendLock] -> [L m_RecvLock] -> [L m_RcvBufferLock]
         [XL m_GlobControlLock]
-            removeFromGroup [L m_GroupLock], recordCloseReason,
+            removeFromGroup [L m_GroupLock], recordCloseReason [L m_ClosedDatabaseLock],
             wipe_usock [L m_EPollLock], swipeSocket_LOCKED,
             tryUnbindClosedSocket, checkRemoveMux
     (synchronous close) wait for the GC using CGlobEvent, with
@@ -463,7 +466,7 @@ CUDTUnited::garbageCollect (GC thread)
             [XL m_GlobControlLock]
                 delete closed groups (known exception)
                 broken sockets: [L m_RcvBufferLock], removeFromGroup [L m_GroupLock],
-                    listener's [L m_AcceptLock]
+                    recordCloseReason [L m_ClosedDatabaseLock], listener's [L m_AcceptLock]
                 tryRemoveClosedSocket
                     closeLeakyAcceptSockets [L m_AcceptLock]
                         breakSocket_LOCKED -> closeEntity (known violation)
@@ -474,7 +477,7 @@ CUDTUnited::garbageCollect (GC thread)
                     reserveDisposal
                     [UNL m_GlobControlLock] stopWorkers
                     erase multiplexer (known exception)
-        checkTemporaryDatabases  [XL m_GlobControlLock]
+        checkTemporaryDatabases  [L m_ClosedDatabaseLock] (no glob)
         (closing) closeEmptyGroups: [SL m_GlobControlLock] -> [L m_GroupLock];
                   close() outside the lock
 ```

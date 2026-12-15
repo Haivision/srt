@@ -526,6 +526,7 @@ private:
     //
     //   m_GlobControlLock -> m_IDLock
     //                     -> m_PeerRecLock
+    //                     -> m_ClosedDatabaseLock
     //                     -> CUDTSocket::m_AcceptLock
     //                     -> CUDTGroup::m_GroupLock
     //                     -> CUDT::m_RcvBufferLock
@@ -731,12 +732,23 @@ private:
         // will be alive AFTER you close the socket.
         CloseInfo(): info(), generation(MAX_CLOSE_RECORD_TTL) {}
     };
-    SRT_TSA_GUARDED_BY(m_GlobControlLock)
+
+    // Dedicated leaf lock for m_ClosedDatabase. This map has no invariants
+    // shared with other containers. getCloseReason() falls back to it after
+    // m_Sockets and m_ClosedSockets, so it locks it nested in the (shared)
+    // m_GlobControlLock section; the GC expiration doesn't need glob at all.
+    SRT_TSA_LOCK_ORDERS_AFTER(m_GlobControlLock)
+    sync::Mutex m_ClosedDatabaseLock;
+
+    SRT_TSA_GUARDED_BY(m_ClosedDatabaseLock)
     std::map<SRTSOCKET, CloseInfo> m_ClosedDatabase;
 
-    SRT_TSA_NEEDS_NONLOCKED(m_GlobControlLock)
+    SRT_TSA_NEEDS_NONLOCKED(m_ClosedDatabaseLock)
     void checkTemporaryDatabases();
+
+    // The glob lock keeps the socket valid while its close info is read.
     SRT_TSA_NEEDS_LOCKED(m_GlobControlLock)
+    SRT_TSA_NEEDS_NONLOCKED(m_ClosedDatabaseLock)
     void recordCloseReason(CUDTSocket* s);
 
     SRT_TSA_NEEDS_LOCKED(m_GlobControlLock)
