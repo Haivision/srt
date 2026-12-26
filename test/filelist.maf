@@ -12,6 +12,7 @@ test_control_packets.cpp
 test_crypto.cpp
 test_crypto_bidir.cpp
 test_cryspr.cpp
+test_departed_peer.cpp
 test_enforced_encryption.cpp
 test_epoll.cpp
 test_fec_rebuilding.cpp

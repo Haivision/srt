@@ -147,6 +147,10 @@ public:
     //sync::steady_clock::time_point m_tsClosureTimeStamp;
     sync::AtomicClock<sync::steady_clock> m_tsClosureTimeStamp;
 
+    /// First GC check that found this socket broken with unread data.
+    /// A repeated handshake can reset m_tsClosureTimeStamp, but not this timer.
+    sync::steady_clock::time_point m_tsRetentionStart;
+
     sockaddr_any m_SelfAddr; //< local address of the socket
     sockaddr_any m_PeerAddr; //< peer address of the socket
 

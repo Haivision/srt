@@ -176,6 +176,8 @@ public:
     void processCtrlAck(const CPacket& pkt, const sync::steady_clock::time_point& t);
     int flowWindowSize() const;
     void setFlowWindowSize(int v);
+    void setBrokenTimeout(int seconds);
+    void checkBrokenSockets();
 };
 
 struct sockaddr_any CreateAddr(const std::string& name, unsigned short port, int pref_family);
