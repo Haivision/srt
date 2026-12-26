@@ -3052,13 +3052,12 @@ void srt::CUDTUnited::checkBrokenSockets()
 
                 if (has_avail_packets)
                 {
-                    const int bc = u.m_iBrokenCounter.load();
-                    if (bc > 0)
-                    {
-                        // if there is still data in the receiver buffer, wait longer
-                        s->core().m_iBrokenCounter.store(bc - 1);
+                    // Closing another socket can wake the GC before its one-second wait ends.
+                    const steady_clock::time_point now = steady_clock::now();
+                    if (is_zero(s->m_tsRetentionStart))
+                        s->m_tsRetentionStart = now;
+                    if (now - s->m_tsRetentionStart < seconds_from(u.m_iBrokenCounter.load()))
                         continue;
-                    }
                 }
             }
             else
