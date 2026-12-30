@@ -2178,15 +2178,19 @@ void FECFilterBuiltin::RcvCheckDismissColumn(int32_t seq, int colgx, loss_seqs_t
     //    number that reaches FURTHEST. The safe statement is then:
     //    - For even arrangement, it must be past BASE0 + matrix size
     //    - For staircase arrangement - BASE0 + matrix size * 2.
+    //
+    // 2. With the even arrangement, all columns of a series end in its
+    //    last row, so their FEC packets are sent right before the first
+    //    packet of the next series. Dismissing the series as soon as that
+    //    packet arrives drops every column FEC packet that is only slightly
+    //    reordered after it. Wait for BASE0 + matrix size * 2 as well, which
+    //    leaves one matrix for reordering, like the staircase arrangement
+    //    leaves for most of its columns.
 
     int32_t base0 = rcv.colq[0].base;
     int this_off = CSeqNo::seqoff(base0, seq);
 
-    int mindist = int(
-        m_arrangement_staircase ?
-        (numberCols() * numberRows() * 2)
-        :
-        (numberCols() * numberRows()));
+    int mindist = int(numberCols() * numberRows() * 2);
 
     bool any_dismiss SRT_ATR_UNUSED = false;
 
